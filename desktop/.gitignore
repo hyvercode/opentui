@@ -1,0 +1,12 @@
+node_modules/
+out/
+*.vsix
+.gradle/
+build/
+.idea/
+.kotlin/
+.intellijPlatform/
+.DS_Store
+media/app.js
+media/styles.css
+media/index.html

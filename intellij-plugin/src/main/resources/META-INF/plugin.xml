@@ -1,0 +1,32 @@
+<idea-plugin>
+    <id>com.hyvercode.opentui</id>
+    <name>OpenTUI — Open CLI</name>
+    <vendor email="dev@hyvercode.example" url="https://hyvercode.example">HYVERCODE</vendor>
+    <description><![CDATA[
+        OpenCode-style chat UI for the Open CLI (<code>open</code>) inside IntelliJ IDEA.<br/>
+        Session sidebar, token-by-token streaming, inline tool calls and file diffs — the same
+        shared web UI as the OpenTUI VS Code extension, hosted in a JCEF tool window.<br/>
+        The plugin spawns the local <code>open</code> binary per prompt; if it is not on PATH,
+        a clearly-labelled demo stream is shown instead. Configure the binary under
+        Settings → Tools → Open.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow id="Open" anchor="right" icon="/icons/open.svg"
+                    factoryClass="com.hyvercode.opentui.OpenToolWindowFactory"/>
+        <!-- OpenService and OpenSettings are registered via @Service annotations. -->
+        <applicationConfigurable parentId="tools" instance="com.hyvercode.opentui.OpenConfigurable"
+                                 id="com.hyvercode.opentui.settings" displayName="Open"/>
+    </extensions>
+
+    <actions>
+        <action id="OpenTUI.NewSession" class="com.hyvercode.opentui.NewSessionAction"
+                text="Open: New Session" description="Start a new Open chat session">
+            <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt N"/>
+        </action>
+        <action id="OpenTUI.Stop" class="com.hyvercode.opentui.StopAction"
+                text="Open: Stop Generation" description="Stop the running Open generation"/>
+    </actions>
+</idea-plugin>

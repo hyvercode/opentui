@@ -1,0 +1,110 @@
+{
+  "name": "opentui",
+  "displayName": "OpenTUI \u2014 Open CLI (OpenCode-style)",
+  "description": "OpenCode-style chat UI for the Open CLI: streaming, tool calls, diffs and sessions in the sidebar.",
+  "version": "0.1.0",
+  "publisher": "hyvercode",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "activationEvents": [],
+  "main": "./out/extension.js",
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "test": "npm run compile && node --test test/",
+    "copy-ui": "node -e \"require('fs').cpSync('../shared-ui','media',{recursive:true})\"",
+    "package": "npm run copy-ui && npm run compile && npx @vscode/vsce package"
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "opentui",
+          "title": "Open",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "opentui": [
+        {
+          "type": "webview",
+          "id": "opentui.chat",
+          "name": "Chat"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "opentui.newSession",
+        "title": "Open: New Session",
+        "icon": "$(add)"
+      },
+      {
+        "command": "opentui.focus",
+        "title": "Open: Focus Chat"
+      },
+      {
+        "command": "opentui.stop",
+        "title": "Open: Stop Generation",
+        "icon": "$(debug-stop)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "opentui.newSession",
+          "when": "view == opentui.chat",
+          "group": "navigation"
+        },
+        {
+          "command": "opentui.stop",
+          "when": "view == opentui.chat",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "OpenTUI",
+      "properties": {
+        "open.cliPath": {
+          "type": "string",
+          "default": "open",
+          "description": "Path to the Open CLI binary."
+        },
+        "open.defaultModel": {
+          "type": "string",
+          "default": "",
+          "description": "Model preselected in the composer. Empty = use the CLI's configured default."
+        },
+        "open.cwd": {
+          "type": "string",
+          "default": "",
+          "description": "Working directory for the open process. Empty = first workspace folder."
+        },
+        "open.agent": {
+          "type": "string",
+          "default": "open",
+          "description": "Default agent id (e.g. open, opencode, claude, codex)."
+        },
+        "open.agentPaths": {
+          "type": "object",
+          "default": {},
+          "description": "Optional per-agent binary/path overrides (map agent id -> path)."
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.9.2",
+    "typescript": "^5.3.3"
+  }
+}

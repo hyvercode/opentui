@@ -1,0 +1,5 @@
+{"type":"token","text":"Hello from "}
+{"type":"token","text":"the legacy protocol."}
+{"type":"tool","tool":{"id":"t1","name":"read_file","input":"README.md","output":"# demo","status":"done"}}
+{"type":"diff","diff":{"file":"src/app.ts","patch":"@@ -1 +1 @@\n-old\n+new\n"}}
+{"type":"done"}

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <!-- Open mark: concave spark + satellite, Meta-Open blue gradient (#0082FB → #0040DC). -->
+  <defs>
+    <linearGradient id="openGrad" x1="21" y1="22" x2="4" y2="2" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0040DC"/>
+      <stop offset="1" stop-color="#0082FB"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#openGrad)" d="M12 1.6c.28 4.42 1.24 7.05 2.83 8.64 1.59 1.59 4.15 2.48 8.57 2.76-4.42.28-6.98 1.17-8.57 2.76-1.59 1.59-2.55 4.22-2.83 8.64-.28-4.42-1.24-7.05-2.83-8.64C7.58 14.57 5.02 13.68.6 13.4c4.42-.28 6.98-1.17 8.57-2.76C10.76 9.05 11.72 6.02 12 1.6Z"/>
+  <circle fill="url(#openGrad)" cx="19.2" cy="4.8" r="1.9"/>
+</svg>

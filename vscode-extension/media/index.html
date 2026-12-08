@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Open</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <!-- ── Session sidebar ─────────────────────────────── -->
+  <aside id="sidebar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 1.6c.28 4.42 1.24 7.05 2.83 8.64 1.59 1.59 4.15 2.48 8.57 2.76-4.42.28-6.98 1.17-8.57 2.76-1.59 1.59-2.55 4.22-2.83 8.64-.28-4.42-1.24-7.05-2.83-8.64C7.58 14.57 5.02 13.68.6 13.4c4.42-.28 6.98-1.17 8.57-2.76C10.76 9.05 11.72 6.02 12 1.6Z"/><circle fill="currentColor" cx="19.2" cy="4.8" r="1.9"/></svg></span>
+      <span class="brand-name">Open</span>
+      <span id="cliBadge" class="badge badge-dim" title="Open CLI status">cli …</span>
+    </div>
+    <button id="newSessionBtn" class="btn btn-accent btn-block">
+      <span>＋ New session</span><kbd>⌃K</kbd>
+    </button>
+    <div class="sidebar-label">Sessions</div>
+    <nav id="sessionList" aria-label="Sessions"></nav>
+    <div class="sidebar-foot">
+      <span id="demoNote" class="hidden">Demo mode — <code>open</code> not found on PATH</span>
+      <span id="hostHint">OpenCode-style chat for Open CLI</span>
+    </div>
+  </aside>
+
+  <!-- ── Main column ─────────────────────────────────── -->
+  <main id="main">
+    <header id="chatHeader">
+      <div class="header-left">
+        <button id="sidebarToggle" class="icon-btn" title="Toggle sessions" aria-expanded="true">☰</button>
+        <h1 id="sessionTitle">New session</h1>
+      </div>
+      <div class="header-right">
+        <span id="streamState" class="badge hidden">● generating</span>
+        <button id="renameBtn" class="icon-btn" title="Rename session">✎</button>
+        <button id="deleteBtn" class="icon-btn danger" title="Delete session">🗑</button>
+      </div>
+    </header>
+
+    <section id="messages" aria-live="polite">
+      <div id="emptyState">
+        <div class="empty-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 1.6c.28 4.42 1.24 7.05 2.83 8.64 1.59 1.59 4.15 2.48 8.57 2.76-4.42.28-6.98 1.17-8.57 2.76-1.59 1.59-2.55 4.22-2.83 8.64-.28-4.42-1.24-7.05-2.83-8.64C7.58 14.57 5.02 13.68.6 13.4c4.42-.28 6.98-1.17 8.57-2.76C10.76 9.05 11.72 6.02 12 1.6Z"/><circle fill="currentColor" cx="19.2" cy="4.8" r="1.9"/></svg></div>
+        <p class="empty-title">Ask Open anything about this codebase</p>
+        <div class="empty-hints">
+          <button class="hint-chip" data-prompt="Explain the architecture of this project">Explain this project</button>
+          <button class="hint-chip" data-prompt="Find and fix the failing tests">Fix failing tests</button>
+          <button class="hint-chip" data-prompt="Review my uncommitted changes">Review my changes</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Composer ──────────────────────────────────── -->
+    <footer id="composerWrap">
+      <div id="contextRow" class="hidden"></div>
+      <div id="composer">
+        <textarea id="input" rows="1" placeholder="Message Open…  (Enter to send, Shift+Enter for newline)"></textarea>
+        <div class="composer-bar">
+          <div class="composer-left">
+            <button id="attachBtn" class="chip-btn" title="Attach file as context">@ file</button>
+            <label class="select-wrap" id="agentSelectWrap">
+              <span class="select-label">Agent</span>
+              <select id="agentSelect"></select>
+            </label>
+            <label class="select-wrap">
+              <span class="select-label">Model</span>
+              <select id="modelSelect"></select>
+              <input id="modelCustom" class="hidden" placeholder="Model name" aria-label="Model name">
+            </label>
+            <label class="select-wrap" id="presetSelectWrap">
+              <span class="select-label">Preset</span>
+              <select id="presetSelect">
+                <option value="">Default (CLI)</option>
+              </select>
+            </label>
+          </div>
+          <div class="composer-right">
+            <button id="stopBtn" class="btn btn-stop hidden">■ Stop <kbd>Esc</kbd></button>
+            <button id="sendBtn" class="btn btn-accent">Send ⏎</button>
+          </div>
+        </div>
+      </div>
+      <p class="composer-foot">Open can edit files and run tools. Review diffs before accepting changes.</p>
+    </footer>
+  </main>
+
+  <!-- ── Drawer backdrop (narrow panels only) ─────────────── -->
+  <div id="scrim" class="hidden" aria-hidden="true"></div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
