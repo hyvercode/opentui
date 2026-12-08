@@ -10,6 +10,7 @@
 - Transport hardening in `web/src/agents/transport.ts`: bounded stdout line buffering/stderr/event counts, single terminal `done`, safer custom-runner completion, and process-group stop/kill behavior. Covered by `web/test/transport.test.js` and `web/test/transportEdge.test.js`.
 - Transport edge/error coverage: `web/test/agents/edgeCases.test.js` for provider error/shape handling; `web/test/agents/integration.test.js` for fake-CLI/fake-HTTP adapter integration and stop behavior; VS Code vendored agent transport synced with web hardening and macOS `/usr/bin/open` demo-fallback behavior.
 - In-app workspace session-config help for unavailable agents (setup path + copy install hint).
+- Composio managed-tools bridge for agents (docs: `docs/composio-setup.md`). A dedicated Integrations activity-bar view holds a Composio card (paste key → Test → Browse); the key stays machine-local (`~/.opentui/composio.json`, mode 0600). Agents get an `opentui-composio` helper (`status`/`list`/`execute`) on `PATH` plus prompt instructions, served by loopback-only bridge routes with per-session HMAC tokens, slug/args validation, a 500 ms per-session execute cooldown, capped responses, and redacted audit entries in `<workspace>/.opentui/composio.log`. Covered by `web/test/composio.test.js` (Composio cloud fully stubbed).
 - File-claim enforcement: a `send` whose file/folder/code references touch another session's claimed file is refused with an actionable error before anything is recorded (own claims never block); a run that still edits a claimed file emits a `conflictWarning` event, shows an inline warning on the finished turn (web, desktop, and IDE panels), and records the overlap in its auto-handoff note. Covered by `web/test/server.test.js`.
 
 ### Fixed
@@ -27,3 +28,4 @@
 
 ### Security
 - API keys and provider credentials must be supplied through each CLI's own env/config/login flow; OpenTUI session/config/protocol data must not store or log secrets.
+- Agent database bridge hardening: fixed a read-only SQL gate bypass where backslash handling disagreed with the database about string boundaries (a `WITH … DELETE` hidden behind a phantom string passed as read-only); read-only connections now use the strict agent gate (blocks `SELECT … INTO`, CTE writes, locking reads) and MongoDB read-only connections reject write/code-execution operators; bridge tokens are HMAC-bound per session so they cannot be replayed under another session id; audit log entries redact credential-shaped query text.

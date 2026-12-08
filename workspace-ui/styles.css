@@ -318,6 +318,9 @@ body.editor-left #chatPanel{order:5}
 /* Team board */
 .team-panel{background:var(--bg-2)}
 .team-panel .git-hint{margin:0;padding:6px 12px 2px;flex:none}
+.integrations-panel{display:flex;flex-direction:column;min-height:0}
+.integrations-panel .git-hint{margin:0;padding:6px 12px 2px;flex:none}
+.integrations-body{padding:10px 12px;overflow:auto}
 .team-scroll{flex:1;min-height:0;overflow:auto;padding-bottom:10px}
 .team-section{border-bottom:1px solid var(--line-soft)}
 .team-section:last-child{border-bottom:none}
@@ -629,6 +632,21 @@ body.panel-dragging .panel-grip{color:#fff}
 .error-box{border:1px solid #5b2326;background:#2b1416;color:#f3b3b8;border-radius:6px;padding:9px 12px;font-family:var(--mono);font-size:12px;margin:8px 0;white-space:pre-wrap}
 .error-box.resume-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .warn-box{border:1px solid #6b5416;background:#2b2210;color:#f3d9a0;border-radius:6px;padding:9px 12px;font-family:var(--mono);font-size:12px;margin:8px 0;white-space:pre-wrap}
+
+/* Composio managed-tools card (Database view) */
+.cx-card{border:1px solid rgba(255,255,255,.09);background:rgba(255,255,255,.025);border-radius:8px;padding:10px 12px;margin-bottom:10px}
+.cx-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:2px}
+.cx-title{font-weight:650;font-size:13px}
+.cx-pill{font-size:11px;border:1px solid rgba(255,255,255,.14);border-radius:99px;padding:1px 9px;color:#9aa3b2}
+.cx-pill.on{border-color:#2f9e44;color:#7ee2a0;background:rgba(47,158,68,.12)}
+.cx-sub{font-size:11.5px;color:#9aa3b2;margin:2px 0 8px}
+.cx-row{display:flex;gap:8px;margin-top:8px}
+.cx-input{flex:1;min-width:0;background:#0d1117;border:1px solid rgba(255,255,255,.12);border-radius:6px;color:inherit;font:inherit;font-size:12px;padding:6px 9px}
+.cx-input:focus{outline:none;border-color:var(--accent)}
+.cx-tools{margin-top:8px;display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto}
+.cx-tool{display:flex;flex-direction:column;gap:1px;border:1px solid rgba(255,255,255,.07);border-radius:6px;padding:5px 8px}
+.cx-slug{font-family:var(--mono);font-size:11.5px;color:#75beff}
+.cx-meta{font-size:11px;color:#9aa3b2}
 .resume-btn{flex:none;font-size:11.5px;font-weight:600;border:1px solid var(--accent);color:#75beff;border-radius:99px;padding:4px 12px}
 .resume-btn:hover{background:var(--accent);color:#fff}
 

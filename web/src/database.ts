@@ -398,10 +398,16 @@ export class DatabaseManager {
   }
 
   async disconnect(id: string): Promise<void> {
-    const live = this.live.get(id);
-    if (!live) return;
-    this.live.delete(id);
-    await live.close().catch(() => {});
+    // Also drops per-catalog child connections (Postgres `id\0catalog`
+    // handles) so a removed connection leaves no reachable live handle.
+    const doomed: LiveConnection[] = [];
+    for (const key of [...this.live.keys()]) {
+      if (key !== id && !key.startsWith(id + "\u0000")) continue;
+      const live = this.live.get(key);
+      if (live) doomed.push(live);
+      this.live.delete(key);
+    }
+    await Promise.all(doomed.map((live) => live.close().catch(() => {})));
   }
 
   /**
@@ -848,7 +854,10 @@ export class DatabaseManager {
 
   // ── Query execution ──────────────────────────────────────────
   private async querySql(live: LiveConnection, sql: string, limit: number): Promise<DbQueryResult> {
-    const dangerous = !live.config.readOnly ? false : !isReadOnlySql(sql);
+    // Read-only connections get the same strict gate as the agent bridge:
+    // the plain leading-keyword check alone lets SELECT … INTO, CTE writes
+    // and locking reads through on a connection the user marked read-only.
+    const dangerous = !live.config.readOnly ? false : !isAgentReadOnlySql(sql);
     if (dangerous) {
       throw new DbError("This connection is read-only. Only SELECT/WITH/EXPLAIN/SHOW/DESCRIBE/PRAGMA statements are allowed.");
     }
@@ -918,6 +927,10 @@ export class DatabaseManager {
   }
 
   private async queryMongo(live: LiveConnection, text: string, limit: number): Promise<DbQueryResult> {
+    // Read-only connections reject pipelines/operators that write or run
+    // server-side code ($out/$merge/$function/$accumulator/$where), exactly
+    // like the agent bridge does.
+    if (live.config.readOnly) assertReadOnlyMongoQuery(text);
     let spec: Record<string, unknown>;
     try {
       const parsed = JSON.parse(text);
@@ -974,12 +987,15 @@ function stripSqlComments(sql: string): string {
     const ch = sql[i];
     if (quote) {
       out += ch;
+      // No backslash escapes: standard (Postgres/SQLite/SQL Server) strings
+      // treat backslash literally, and the read-only gates must agree with
+      // the database about where a string ends. Treating backslash as an
+      // escape would hide real code (e.g. WITH … DELETE) inside a phantom
+      // string while the database executes it. MySQL-style literals with
+      // backslashes may be over-rejected; that fails closed, which is safe.
       if (ch === quote) {
         if (sql[i + 1] === quote) { out += sql[i + 1]; i++; }
         else quote = null;
-      } else if (ch === "\\" && sql[i + 1] !== undefined) {
-        out += sql[i + 1];
-        i++;
       }
       continue;
     }
@@ -1034,11 +1050,11 @@ function sqlKeywordSkeleton(sql: string): string {
   for (let i = 0; i < noComments.length; i++) {
     const ch = noComments[i];
     if (quote) {
+      // Same rule as stripSqlComments: no backslash escapes, so the keyword
+      // skeleton sees exactly the code the database will execute.
       if (ch === quote) {
         if (noComments[i + 1] === quote) { i++; }
         else quote = null;
-      } else if (ch === "\\") {
-        i++;
       }
       out += " ";
       continue;

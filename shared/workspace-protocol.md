@@ -120,6 +120,15 @@ index, and agent-created files re-index the tree for all connected clients.
 // (or { "collection": "users", "aggregate": [ … ] } / { "collection": "users", "count": true }).
 // Read-only connections accept only SELECT/WITH/EXPLAIN/SHOW/DESCRIBE/PRAGMA
 // (and find/aggregate/count for MongoDB); writes are rejected before reaching the driver.
+
+// Composio managed tools. The API key is machine-local (~/.opentui/composio.json,
+// mode 0600) and never leaves the host; agents reach tools through a loopback
+// bridge guarded by a per-session token (`x-opentui-token` + `x-opentui-session`).
+{ "type": "composioStatus" }                                  // → { configured: bool }
+{ "type": "composioSetKey", "apiKey": "ak_…" }                 // stores the key, broadcasts status
+{ "type": "composioClearKey" }                                // deletes the key, broadcasts status
+{ "type": "composioTestKey" }                                 // → { ok, message } (lists 1 tool)
+{ "type": "composioTools", "requestId": 9, "search": "gmail", "app": "gmail", "limit": 25 }
 ```
 
 ## 2. Host → UI
@@ -208,6 +217,13 @@ index, and agent-created files re-index the tree for all connected clients.
   "elapsedMs": 4, "truncated": false, "message": "…"? }
 { "type": "dbQueryError", "id": "db_ab12", "requestId": 9, "message": "…" }
 { "type": "dbError", "id": "db_ab12", "message": "…" }
+
+// Composio. The key itself is never sent to the UI — only its presence.
+{ "type": "composioStatus", "configured": true }
+{ "type": "composioTestResult", "ok": true, "message": "Connected to Composio." }
+{ "type": "composioTools", "requestId": 9,
+  "tools": [{ "slug": "GMAIL_SEND_EMAIL", "name": "Send email", "app": "gmail", "description": "…" }] }
+{ "type": "composioError", "requestId": 9, "message": "…" }
 ```
 
 ```jsonc
@@ -338,6 +354,14 @@ clear install hint.
   `x-opentui-token`: `GET /agent-db/list`, `POST /agent-db/schema`,
   `POST /agent-db/query`. Agent queries are read-only, capped at 500 rows, and
   audited in `<workspace>/.opentui/agent-db.log`.
+- **Composio tools** work the same way for managed integrations: the Integrations
+  activity-bar view holds a Composio card (paste key → Test → Browse), the key stays in
+  `~/.opentui/composio.json` (mode 0600), and agents get an `opentui-composio`
+  helper (`list`, `execute`, `status`) on `PATH` plus prompt instructions.
+  Bridge: `GET /agent-composio/status`, `GET /agent-composio/tools`,
+  `POST /agent-composio/execute` (same local-only, per-session-token perimeter;
+  executions are capped, cooldown-guarded and audited with redacted args in
+  `<workspace>/.opentui/composio.log`).
 - Switching workspaces closes live handles because relative SQLite paths resolve
   against the workspace root.
 

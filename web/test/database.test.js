@@ -58,6 +58,12 @@ test("agent SQL guard rejects writes hidden inside CTEs, INTO and PRAGMA assignm
   // Comments inside a string must not hide a second statement from the guard.
   assert.equal(isAgentReadOnlySql("SELECT '/*' ; DELETE FROM users; -- '*/'"), false);
   assert.equal(isAgentReadOnlySql("PRAGMA journal_mode = WAL"), false);
+  // Backslash is literal in standard strings: a quote after a backslash still
+  // ends the string, so writes hidden behind a phantom string are rejected…
+  assert.equal(isAgentReadOnlySql("WITH x AS (SELECT 'a\\' ) DELETE FROM users -- ') SELECT 1"), false);
+  assert.equal(isAgentReadOnlySql("SELECT 'a\\' ; DROP TABLE t; -- '"), false);
+  // …while ordinary backslash content without hidden code still passes.
+  assert.equal(isAgentReadOnlySql("SELECT 'a\\\\b' AS path"), true);
   assert.doesNotThrow(() => assertReadOnlyMongoQuery('{"operation":"find","find":"users"}'));
   assert.throws(() => assertReadOnlyMongoQuery('{"operation":"deleteMany"}'), /read-only/);
   assert.throws(() => assertReadOnlyMongoQuery('{"operation":"aggregate","aggregate":"users","pipeline":[{"$out":"x"}]}'), /\$out/);
@@ -128,6 +134,13 @@ test("SQLite connection round-trip: create, query, schema, read-only", async () 
       () => db.query(info.id, "INSERT INTO users(name) VALUES ('dee')"),
       /read-only|readonly|attempt to write/i,
     );
+    // The read-only gate also stops SELECT … INTO and CTE writes, which the
+    // plain leading-keyword check used to let through on read-only handles.
+    await assert.rejects(() => db.query(info.id, "SELECT * INTO backup FROM users"), /read-only/i);
+    await assert.rejects(
+      () => db.query(info.id, "WITH x AS (DELETE FROM users RETURNING *) SELECT * FROM x"),
+      /read-only/i,
+    );
     const still = await db.query(info.id, "SELECT COUNT(*) AS n FROM users");
     assert.deepEqual(still.rows, [[3]]);
 
@@ -136,6 +149,19 @@ test("SQLite connection round-trip: create, query, schema, read-only", async () 
   } finally {
     await db.closeAll();
   }
+});
+
+test("agentDbBridge session tokens are bound, deterministic and strict", () => {
+  const { agentDbTokenFor, verifyAgentDbToken } = require("../out/agentDbBridge");
+  const master = "m".repeat(48);
+  assert.equal(agentDbTokenFor(master, "s_1"), agentDbTokenFor(master, "s_1"));
+  assert.notEqual(agentDbTokenFor(master, "s_1"), agentDbTokenFor(master, "s_2"));
+  assert.equal(verifyAgentDbToken(master, "s_1", agentDbTokenFor(master, "s_1")), true);
+  assert.equal(verifyAgentDbToken(master, "s_1", agentDbTokenFor(master, "s_2")), false);
+  assert.equal(verifyAgentDbToken(master, "s_1", master), false, "master secret alone is not a token");
+  assert.equal(verifyAgentDbToken(master, "", agentDbTokenFor(master, "s_1")), false);
+  assert.equal(verifyAgentDbToken(master, "s_1", "nope"), false);
+  assert.equal(verifyAgentDbToken("", "s_1", "x"), false);
 });
 
 test("agent access is opt-in, credential-free and always read-only", async () => {
@@ -282,10 +308,17 @@ test("database protocol works end-to-end over the WebSocket host", async () => {
     assert.match(roErr.message, /read-only/i);
 
     const base = `http://127.0.0.1:${server.address().port}`;
-    const bridge = async (route, body, token = agentDbToken) => {
+    const { agentDbTokenFor } = require("../out/agentDbBridge");
+    const bridgeSession = "s_bridge";
+    const sessionToken = agentDbTokenFor(agentDbToken, bridgeSession);
+    const bridge = async (route, body, token = sessionToken, session = bridgeSession) => {
       const res = await fetch(base + route, {
         method: body === undefined ? "GET" : "POST",
-        headers: { "content-type": "application/json", "x-opentui-token": token },
+        headers: {
+          "content-type": "application/json",
+          "x-opentui-token": token,
+          "x-opentui-session": session,
+        },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
       return { status: res.status, body: await res.json() };
@@ -311,6 +344,18 @@ test("database protocol works end-to-end over the WebSocket host", async () => {
 
     const badToken = await bridge("/agent-db/query", { connectionId: id, sql: "SELECT 1" }, "nope");
     assert.equal(badToken.status, 401);
+
+    // Session binding: the master secret alone, a missing session, and a
+    // token minted for another session are all rejected.
+    const masterDirect = await bridge("/agent-db/query", { connectionId: id, sql: "SELECT 1" }, agentDbToken);
+    assert.equal(masterDirect.status, 401);
+    const noSession = await bridge("/agent-db/query", { connectionId: id, sql: "SELECT 1" }, sessionToken, "");
+    assert.equal(noSession.status, 401);
+    const crossSession = await bridge(
+      "/agent-db/query", { connectionId: id, sql: "SELECT 1" },
+      agentDbTokenFor(agentDbToken, "s_other"), bridgeSession,
+    );
+    assert.equal(crossSession.status, 401);
 
     const hidden = waitFor(ws, m => m.type === "dbConnectionSaved" && m.connection.name === "Hidden");
     ws.send(JSON.stringify({ type: "dbUpsertConnection", connection: { type: "sqlite", name: "Hidden", file: "hidden.db", agentAccess: false } }));

@@ -10,10 +10,31 @@
  *   - row limits and a local-only socket;
  *   - an audit log in `<workspace>/.opentui/agent-db.log`.
  */
+import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { cacheDir } from "./appCache";
 import type { AgentDbConnection } from "./database";
+
+/**
+ * Derives the bridge token for one session from the host's per-process
+ * master secret. Tokens are session-bound: a token minted for session A is
+ * useless with session B's id, so a leaked token cannot be replayed under a
+ * different identity and audit records cannot be spoofed to another session.
+ * Stateless (HMAC) so no token registry can leak or go stale.
+ */
+export function agentDbTokenFor(master: string, sessionId: string): string {
+  return crypto.createHmac("sha256", String(master)).update(String(sessionId)).digest("hex");
+}
+
+/** Constant-time check of a presented session token. */
+export function verifyAgentDbToken(master: string, sessionId: string, got: unknown): boolean {
+  const session = String(sessionId ?? "");
+  if (!session || !master) return false;
+  const expected = Buffer.from(agentDbTokenFor(master, session), "utf8");
+  const actual = Buffer.from(String(got ?? ""), "utf8");
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+}
 
 const HELPER = `#!/usr/bin/env node
 "use strict";

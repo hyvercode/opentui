@@ -73,6 +73,15 @@ const state = {
     gen: 0,
     catalogTree: {},        // connectionId -> { catalog -> { open, pending, objects, error } }
     queryCatalog: {},       // connectionId -> catalog the next query should target
+    composio: {             // managed-tools bridge (machine-local key, host-held)
+      known: false,         // status fetched at least once
+      requested: false,     // status request in flight
+      configured: false,    // host holds a Composio API key
+      testing: false,       // key validation in flight
+      listing: false,       // tools browse in flight
+      tools: [],            // last browsed tool summaries
+      query: "",            // last browse query (persisted in the input)
+    },
   },
 };
 
@@ -128,6 +137,8 @@ const els = {
   dbPanel: $("dbPanel"), dbConnections: $("dbConnections"), dbSchema: $("dbSchema"),
   dbSchemaWrap: $("dbSchemaWrap"), dbSchemaName: $("dbSchemaName"), dbHint: $("dbHint"),
   dbCatalogTitle: $("dbCatalogTitle"),
+  integrationsPanel: $("integrationsPanel"), integrationsBody: $("integrationsBody"),
+  cxHint: $("cxHint"),
   dbWorkbench: $("dbWorkbench"), dbQueryInput: $("dbQueryInput"), dbQueryStatus: $("dbQueryStatus"),
   dbQueryResize: $("dbQueryResize"),
   dbResultArea: $("dbResultArea"), dbWorkLabel: $("dbWorkLabel"), dbWorkReadonly: $("dbWorkReadonly"),
@@ -1604,30 +1615,35 @@ function updateView() {
   const searchView = state.view === "search";
   const dbView = state.view === "db";
   const teamView = state.view === "team";
-  const explorerView = !gitView && !officeView && !searchView && !dbView && !teamView;
+  const integrationsView = state.view === "integrations";
+  const explorerView = !gitView && !officeView && !searchView && !dbView && !teamView && !integrationsView;
   const collapsed = els.sidebar.classList.contains("collapsed");
   els.sideTitle.textContent = searchView ? "Search"
     : officeView ? "Virtual Office" : gitView ? "Source Control"
-      : dbView ? "Databases" : teamView ? "Team" : "Explorer";
+      : dbView ? "Databases" : teamView ? "Team"
+      : integrationsView ? "Integrations" : "Explorer";
   els.explorerPanel.classList.toggle("hidden", !explorerView);
   els.searchPanel.classList.toggle("hidden", !searchView);
   els.gitPanel.classList.toggle("hidden", !gitView);
   els.dbPanel.classList.toggle("hidden", !dbView);
   els.teamPanel.classList.toggle("hidden", !teamView);
   els.officePanel.classList.toggle("hidden", !officeView);
+  els.integrationsPanel.classList.toggle("hidden", !integrationsView);
   els.sideFoot.classList.toggle("hidden", !explorerView);
   $("collapseTree").classList.toggle("hidden", !explorerView);
-  $("refreshTree").classList.toggle("hidden", officeView || dbView || teamView);
+  $("refreshTree").classList.toggle("hidden", officeView || dbView || teamView || integrationsView);
   $("abExplorer").classList.toggle("active", explorerView && !collapsed);
   $("abSearch").classList.toggle("active", searchView && !collapsed);
   $("abGit").classList.toggle("active", gitView && !collapsed);
   $("abDb").classList.toggle("active", dbView && !collapsed);
   $("abTeam").classList.toggle("active", teamView && !collapsed);
   $("abOffice").classList.toggle("active", officeView && !collapsed);
+  $("abIntegrations").classList.toggle("active", integrationsView && !collapsed);
   if (gitView) renderGit();
   if (dbView) renderDb();
   if (teamView) renderTeam();
   if (officeView) renderOffice();
+  if (integrationsView) renderIntegrations();
 }
 
 function setView(view, { toggle = false } = {}) {
@@ -2447,6 +2463,12 @@ function showDbHint(text, kind = "info") {
   els.dbHint.className = "git-hint" + (kind === "error" ? " error" : kind === "ok" ? " ok" : "");
   els.dbHint.classList.toggle("hidden", !text);
 }
+function showCxHint(text, kind = "info") {
+  if (!els.cxHint) return;
+  els.cxHint.textContent = text || "";
+  els.cxHint.className = "git-hint" + (kind === "error" ? " error" : kind === "ok" ? " ok" : "");
+  els.cxHint.classList.toggle("hidden", !text);
+}
 function showDbModalHint(text, kind = "info") {
   const hint = $("dbModalHint");
   if (!hint) return;
@@ -2455,13 +2477,138 @@ function showDbModalHint(text, kind = "info") {
   hint.classList.toggle("hidden", !text);
 }
 
+/** Composio managed-tools card at the top of the Database view. */
+function composioCard() {
+  const cx = state.db.composio;
+  const card = document.createElement("div");
+  card.className = "cx-card";
+  const head = document.createElement("div");
+  head.className = "cx-head";
+  const title = document.createElement("span");
+  title.className = "cx-title";
+  title.textContent = "Composio";
+  const pill = document.createElement("span");
+  pill.className = "cx-pill" + (cx.configured ? " on" : "");
+  pill.textContent = !cx.known ? "Checking…" : cx.configured ? "Connected" : "Not configured";
+  head.append(title, pill);
+  card.appendChild(head);
+  const hint = document.createElement("div");
+  hint.className = "cx-sub";
+  hint.textContent = "Managed integration tools for agents (Gmail, GitHub, Slack, …). The API key stays on this machine.";
+  card.appendChild(hint);
+
+  if (!cx.known) {
+    if (!cx.requested) { cx.requested = true; post({ type: "composioStatus" }); }
+    return card;
+  }
+  if (!cx.configured) {
+    const row = document.createElement("div");
+    row.className = "cx-row";
+    const input = document.createElement("input");
+    input.type = "password";
+    input.id = "cxKey";
+    input.className = "cx-input";
+    input.placeholder = "Composio API key (ak_…)";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "btn btn-accent";
+    save.textContent = "Save key";
+    const doSave = () => {
+      const key = input.value.trim();
+      if (!key) { showCxHint("Paste a Composio API key first.", "error"); return; }
+      input.value = "";
+      post({ type: "composioSetKey", apiKey: key });
+    };
+    save.onclick = doSave;
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doSave(); } });
+    row.append(input, save);
+    card.appendChild(row);
+    return card;
+  }
+  const row = document.createElement("div");
+  row.className = "cx-row";
+  const test = document.createElement("button");
+  test.type = "button";
+  test.className = "btn";
+  test.textContent = cx.testing ? "Testing…" : "Test";
+  test.disabled = cx.testing;
+  test.onclick = () => { cx.testing = true; renderIntegrations(); post({ type: "composioTestKey" }); };
+  const clear = document.createElement("button");
+  clear.type = "button";
+  clear.className = "btn";
+  clear.textContent = "Remove key";
+  clear.onclick = () => {
+    if (!window.confirm("Remove the stored Composio API key? Agents will lose tool access.")) return;
+    post({ type: "composioClearKey" });
+  };
+  row.append(test, clear);
+  card.appendChild(row);
+
+  const browse = document.createElement("div");
+  browse.className = "cx-row";
+  const search = document.createElement("input");
+  search.type = "text";
+  search.id = "cxSearch";
+  search.className = "cx-input";
+  search.placeholder = "Browse tools — name, app or keyword";
+  search.value = cx.query || "";
+  search.spellcheck = false;
+  const go = document.createElement("button");
+  go.type = "button";
+  go.className = "btn";
+  go.textContent = cx.listing ? "…" : "Browse";
+  go.disabled = cx.listing;
+  const doBrowse = () => {
+    cx.query = search.value.trim();
+    cx.listing = true;
+    renderIntegrations();
+    post({ type: "composioTools", search: cx.query || undefined, limit: 25 });
+  };
+  go.onclick = doBrowse;
+  search.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doBrowse(); } });
+  browse.append(search, go);
+  card.appendChild(browse);
+
+  if (cx.tools.length) {
+    const list = document.createElement("div");
+    list.className = "cx-tools";
+    for (const t of cx.tools.slice(0, 25)) {
+      const item = document.createElement("div");
+      item.className = "cx-tool";
+      const slug = document.createElement("span");
+      slug.className = "cx-slug";
+      slug.textContent = t.slug;
+      const meta = document.createElement("span");
+      meta.className = "cx-meta";
+      meta.textContent = [t.app, t.description].filter(Boolean).join(" — ").slice(0, 140);
+      item.append(slug, meta);
+      list.appendChild(item);
+    }
+    card.appendChild(list);
+  }
+  return card;
+}
+
+/** Renders the dedicated Integrations view (currently: the Composio card). */
+function renderIntegrations() {
+  const box = els.integrationsBody;
+  if (!box) return;
+  box.innerHTML = "";
+  box.appendChild(composioCard());
+}
+
 function renderDbConnections() {
   const box = els.dbConnections;
   if (!box) return;
   box.innerHTML = "";
   if (!state.db.connections.length) {
-    box.innerHTML = '<div class="db-empty-stack"><span class="db-empty-ico">' + DB_UI.emptyDb + "</span>"
-      + "<span>No database connections yet.<br>Add PostgreSQL, MySQL/MariaDB, SQL Server, MongoDB or SQLite.</span></div>";
+    const empty = document.createElement("div");
+    empty.className = "db-empty-stack";
+    empty.innerHTML = '<span class="db-empty-ico">' + DB_UI.emptyDb + "</span>"
+      + "<span>No database connections yet.<br>Add PostgreSQL, MySQL/MariaDB, SQL Server, MongoDB or SQLite.</span>";
+    box.appendChild(empty);
     return;
   }
   for (const c of state.db.connections) {
@@ -3476,6 +3623,35 @@ function handleHostMessage(msg) {
       }
       break;
     }
+    case "composioStatus": {
+      const cx = state.db.composio;
+      cx.known = true; cx.requested = false;
+      cx.configured = msg.configured === true;
+      if (!cx.configured) { cx.tools = []; cx.testing = false; cx.listing = false; }
+      renderIntegrations();
+      break;
+    }
+    case "composioTestResult": {
+      state.db.composio.testing = false;
+      if (msg.ok) showCxHint(msg.message || "Connected to Composio.", "ok");
+      else showCxHint(msg.message || "Composio connection failed.", "error");
+      renderIntegrations();
+      break;
+    }
+    case "composioTools": {
+      const cx = state.db.composio;
+      cx.listing = false;
+      cx.tools = Array.isArray(msg.tools) ? msg.tools : [];
+      renderIntegrations();
+      break;
+    }
+    case "composioError": {
+      state.db.composio.testing = false;
+      state.db.composio.listing = false;
+      showCxHint(msg.message || "Composio error.", "error");
+      renderIntegrations();
+      break;
+    }
     case "sessionCreated":
       if (!state.sessions.find(s => s.id === msg.session.id)) state.sessions.unshift(msg.session);
       if (!isSessionWindow) state.activeId = msg.session.id;
@@ -4116,6 +4292,7 @@ $("abOffice").onclick = () => setView("office", { toggle: true });
 $("abTeam").onclick = () => setView("team", { toggle: true });
 $("abGit").onclick = () => setView("git", { toggle: true });
 $("abDb").onclick = () => setView("db", { toggle: true });
+$("abIntegrations").onclick = () => setView("integrations", { toggle: true });
 $("abSettings").onclick = () => openConfig();
 
 /* Team board wiring */
@@ -4167,6 +4344,7 @@ $("closeChat").onclick = () => toggleChatPanel(true);
 $("dbAddBtn").onclick = () => openDbModal();
 $("dbRefreshBtn").onclick = () => {
   post({ type: "dbList" });
+  post({ type: "composioStatus" });
   const c = activeDbConn();
   if (c && c.connected) post({ type: "dbSchema", id: c.id });
 };

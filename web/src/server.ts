@@ -29,7 +29,12 @@ import { captureGitBaseline, collectFallbackDiffs, DiffFallbackBaseline } from "
 import { sessionStore, StoredSession, SessionConfig, PathRef } from "./sessionStore";
 import { loadRecentProjects, pushRecentProject, removeRecentProject, clearRecentProjects, loadLastAgent, saveLastAgent } from "./appCache";
 import { DatabaseManager, DB_TYPES, AgentDbConnection } from "./database";
-import { agentDbEnv, appendAgentDbAudit, formatAgentDbPrompt } from "./agentDbBridge";
+import { agentDbEnv, agentDbTokenFor, appendAgentDbAudit, formatAgentDbPrompt, verifyAgentDbToken } from "./agentDbBridge";
+import {
+  appendComposioAudit, assertToolSlug, clearComposioKey, composioClient, composioConfigured,
+  loadComposioKey, setComposioKey, ComposioError,
+} from "./composio";
+import { composioEnv, formatComposioPrompt } from "./composioBridge";
 import { formatCodeRefs } from "./codeRefs";
 import {
   collabStore, emptyCollabState, formatCollabPrompt, formatIncomingMessagePrompt,
@@ -637,7 +642,7 @@ export function cliOptions(argv: string[]): CliOptions {
  */
 function buildPrompt(text: string, config: SessionConfig, context: string[], resume?: ResumeHandoff,
   refs: PathRef[] = [], collab?: CollabState, agents: CollabAgent[] = [], selfId = "",
-  dbs: AgentDbConnection[] = [], root: string | null = null): string {
+  dbs: AgentDbConnection[] = [], root: string | null = null, composio = false): string {
   const lines: string[] = [];
   if (config.persona) lines.push(`Persona: act as ${config.persona}.`);
   if (config.skills.length) lines.push(`Skills to apply: ${config.skills.join(", ")}.`);
@@ -665,6 +670,8 @@ function buildPrompt(text: string, config: SessionConfig, context: string[], res
   }
   const dbPrompt = formatAgentDbPrompt(dbs);
   if (dbPrompt) lines.push(dbPrompt, "");
+  const composioPrompt = formatComposioPrompt(composio);
+  if (composioPrompt) lines.push(composioPrompt, "");
   if (resume) {
     lines.push(
       "The previous run was interrupted before it could finish. Continue the work from where it stopped.",
@@ -828,8 +835,9 @@ function runStream(session: Session, text: string, resume?: ResumeHandoff, refs:
   // Shared context: every session gets the workspace file list + board prepended.
   const context = sharedContext();
   const agentDbs = state.db.agentConnections();
+  const composioOn = composioConfigured();
   const prompt = buildPrompt(text, session.config, context, resume, refs,
-    state.collab, collabRoster(), sessionId, agentDbs, state.workspace?.root ?? null);
+    state.collab, collabRoster(), sessionId, agentDbs, state.workspace?.root ?? null, composioOn);
   const filesBefore = fileSnapshot();
   const wantsFallbackDiff = !adapter.capabilities.diffEvents;
   const proc = new AgentProcess({
@@ -898,12 +906,25 @@ function runStream(session: Session, text: string, resume?: ResumeHandoff, refs:
       model: String(session.model),
       preset: String(session.preset ?? ""),
       context: [],
-      env: agentDbs.length
-        ? agentDbEnv(dbBridge.baseUrl(), dbBridge.token, sessionId)
-        : undefined,
+      env: mergeBridgeEnv(agentDbs.length, sessionId),
     });
   };
   void startRun();
+}
+
+/**
+ * Merges the per-run bridge environments (agent databases, Composio tools).
+ * Both helpers live in the same cache bin dir, so PATH is joined once.
+ */
+function mergeBridgeEnv(agentDbCount: number, sessionId: string): NodeJS.ProcessEnv | undefined {
+  const dbEnv = agentDbCount
+    ? agentDbEnv(dbBridge.baseUrl(), agentDbTokenFor(dbBridge.token, sessionId), sessionId)
+    : undefined;
+  const cxEnv = composioConfigured()
+    ? composioEnv(dbBridge.baseUrl(), agentDbTokenFor(dbBridge.token, sessionId), sessionId)
+    : undefined;
+  if (!dbEnv && !cxEnv) return undefined;
+  return { ...dbEnv, ...cxEnv };
 }
 
 /** One WebSocket = one tab. All tabs see the same sessions and file tree. */
@@ -1485,6 +1506,58 @@ function onConnection(ws: WebSocket): void {
         })();
         break;
       }
+      // ── Composio managed tools ────────────────────────────────
+      case "composioStatus": {
+        send(ws, { type: "composioStatus", configured: composioConfigured() });
+        break;
+      }
+      case "composioSetKey": {
+        void (async () => {
+          try {
+            await setComposioKey(m.apiKey);
+            broadcast({ type: "composioStatus", configured: true });
+          } catch (err) {
+            send(ws, { type: "composioError", message: errorMessage(err) });
+          }
+        })();
+        break;
+      }
+      case "composioClearKey": {
+        void (async () => {
+          await clearComposioKey();
+          broadcast({ type: "composioStatus", configured: false });
+        })();
+        break;
+      }
+      case "composioTestKey": {
+        void (async () => {
+          try {
+            const client = await composioClient();
+            await client.listTools({ limit: 1 });
+            send(ws, { type: "composioTestResult", ok: true, message: "Connected to Composio." });
+          } catch (err) {
+            send(ws, { type: "composioTestResult", ok: false, message: errorMessage(err) });
+          }
+        })();
+        break;
+      }
+      case "composioTools": {
+        const requestId = m.requestId ?? null;
+        void (async () => {
+          try {
+            const client = await composioClient();
+            const tools = await client.listTools({
+              search: typeof m.search === "string" ? m.search : undefined,
+              app: typeof m.app === "string" ? m.app : undefined,
+              limit: Number(m.limit) || undefined,
+            });
+            send(ws, { type: "composioTools", requestId, tools });
+          } catch (err) {
+            send(ws, { type: "composioError", requestId, message: errorMessage(err) });
+          }
+        })();
+        break;
+      }
       case "send": handleSend(ws, m); break;
     }
     } catch (err) {
@@ -1718,10 +1791,13 @@ export function createServer(opts: { cli?: string; agent?: string; cwd?: string 
       res.status(403).json({ error: "The agent database bridge is local-only." });
       return;
     }
-    const got = Buffer.from(String(req.get("x-opentui-token") || ""));
-    const expected = Buffer.from(dbBridge.token);
-    if (got.length !== expected.length || !crypto.timingSafeEqual(got, expected)) {
-      res.status(401).json({ error: "Invalid agent database bridge token." });
+    // Session-bound token: the helper sends the token minted for its own
+    // OPENTUI_DB_SESSION, so a token cannot be replayed under another
+    // session id (which would also spoof that session's audit records).
+    const session = String(req.get("x-opentui-session") || "");
+    const got = String(req.get("x-opentui-token") || "");
+    if (!verifyAgentDbToken(dbBridge.token, session, got)) {
+      res.status(401).json({ error: "Invalid agent database bridge token or session." });
       return;
     }
     next();
@@ -1764,15 +1840,87 @@ export function createServer(opts: { cli?: string; agent?: string; cwd?: string 
         void appendAgentDbAudit(state.workspace?.root ?? null, {
           op: "query", session, connectionId: id, ok: true, ms: Date.now() - started,
           rowCount: result.rowCount, truncated: result.truncated,
-          query: sql.slice(0, 4000),
+          // Query literals can carry secrets (e.g. password comparisons);
+          // the audit trail keeps the shape, never the values.
+          query: redactSecrets(sql).slice(0, 4000),
         });
         res.json(result);
       } catch (err) {
         void appendAgentDbAudit(state.workspace?.root ?? null, {
           op: "query", session, connectionId: id, ok: false, ms: Date.now() - started,
-          error: errorMessage(err), query: sql.slice(0, 4000),
+          error: errorMessage(err), query: redactSecrets(sql).slice(0, 4000),
         });
         res.status(400).json({ error: errorMessage(err) });
+      }
+    })();
+  });
+
+  // Agent Composio bridge. Same perimeter as the database bridge: local-only
+  // socket, per-session HMAC token, audited executions, and a per-session
+  // cooldown so a looping agent cannot hammer paid tool calls.
+  const composioCooldown = new Map<string, number>();
+  const COMPOSIO_EXEC_COOLDOWN_MS = 500;
+  app.get("/agent-composio/status", bridgeAuth, (req, res) => {
+    res.json({
+      ok: true,
+      session: String(req.get("x-opentui-session") || ""),
+      toolsAvailable: composioConfigured(),
+    });
+  });
+  app.get("/agent-composio/tools", bridgeAuth, (req, res) => {
+    void (async () => {
+      try {
+        const client = await composioClient();
+        const tools = await client.listTools({
+          search: String(req.query.search ?? ""),
+          app: String(req.query.app ?? ""),
+          limit: Number(req.query.limit) || undefined,
+        });
+        res.json({ tools });
+      } catch (err) {
+        res.status(400).json({ error: errorMessage(err) });
+      }
+    })();
+  });
+  app.post("/agent-composio/execute", bridgeAuth, bridgeJson, (req, res) => {
+    void (async () => {
+      const session = String(req.get("x-opentui-session") || "");
+      const nowMs = Date.now();
+      if (nowMs - (composioCooldown.get(session) ?? 0) < COMPOSIO_EXEC_COOLDOWN_MS) {
+        res.status(429).json({ error: "Slow down: one Composio execution at a time per session." });
+        return;
+      }
+      composioCooldown.set(session, nowMs);
+      if (composioCooldown.size > 500) {
+        const oldest = composioCooldown.keys().next().value;
+        if (oldest !== undefined) composioCooldown.delete(oldest);
+      }
+      const started = Date.now();
+      const toolSlug = req.body?.toolSlug;
+      const args = req.body?.arguments;
+      try {
+        const slug = assertToolSlug(toolSlug);
+        const client = await composioClient();
+        const { result, truncated } = await client.executeTool({
+          toolSlug: slug,
+          args,
+          userId: req.body?.userId,
+          connectedAccountId: req.body?.connectedAccountId,
+          version: req.body?.version,
+        });
+        void appendComposioAudit(state.workspace?.root ?? null, {
+          op: "execute", session, toolSlug: slug, ok: true, ms: Date.now() - started, args,
+        });
+        res.json({ result, truncated });
+      } catch (err) {
+        void appendComposioAudit(state.workspace?.root ?? null, {
+          op: "execute", session, toolSlug: String(toolSlug ?? ""), ok: false,
+          ms: Date.now() - started, error: errorMessage(err),
+        });
+        const status = err instanceof ComposioError && typeof err.status === "number"
+          ? (err.status >= 500 ? 502 : 400)
+          : 502;
+        res.status(status).json({ error: errorMessage(err) });
       }
     })();
   });
@@ -1790,6 +1938,8 @@ export function createServer(opts: { cli?: string; agent?: string; cwd?: string 
   };
   // Warm the agent allow-list so an immediate first prompt sees it.
   void state.db.list().catch(() => {});
+  // Warm the Composio key cache so the first run knows the bridge state.
+  void loadComposioKey().catch(() => {});
   // WebSocket: app sockets go through `wss`; `/workspace/proxy/:port/…` upgrades
   // are piped to the dev server's own WebSocket (HMR is best-effort).
   const wss = new WebSocketServer({ noServer: true });
