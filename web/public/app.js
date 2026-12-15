@@ -417,8 +417,20 @@ function markDirty(dirty) {
 function syncEditorVisibility() {
   const on = !!state.openFile && state.editingFile && !state.liveOn && !state.db.workbench && !state.previewTruncated;
   els.fileEditor.classList.toggle("hidden", !on);
+  els.editorBody.classList.toggle("editing", on);
   const mdPreview = !!state.openFile && langOf(state.openFile).id === "markdown" && state.mdView === "preview";
-  els.previewCode.classList.toggle("hidden", on || mdPreview);
+  els.previewCode.classList.toggle("hidden", mdPreview);
+  if (on) {
+    els.fileEditor.style.height = Math.max(els.editorBody.clientHeight, els.previewCode.scrollHeight) + "px";
+    els.fileEditor.style.width = Math.max(els.editorBody.clientWidth, els.previewCode.scrollWidth) + "px";
+    if (document.activeElement !== els.fileEditor) {
+      const end = els.fileEditor.value.length;
+      els.fileEditor.focus();
+      if (!els.fileEditor.dataset.focused) { els.fileEditor.setSelectionRange(end, end); els.fileEditor.dataset.focused = "1"; }
+    }
+  } else {
+    delete els.fileEditor.dataset.focused;
+  }
   syncCodeInspectButton();
 }
 function saveEdit() {
@@ -498,6 +510,7 @@ function setMdView(mode) {
   state.editingFile = state.mdView === "code" && canEditFile();
   els.fileEditor.value = state.previewText;
   renderPreview(state.previewText, state.openFile);
+  syncEditorVisibility();
 }
 
 function resetEditor() {
@@ -3618,7 +3631,7 @@ function handleHostMessage(msg) {
       renderPreview(msg.text, msg.rel);
       const mdPreview = langOf(msg.rel).id === "markdown" && state.mdView === "preview";
       state.editingFile = canEditFile() && !mdPreview;
-      if (state.editingFile) els.fileEditor.value = state.previewText;
+      if (state.editingFile) { delete els.fileEditor.dataset.focused; els.fileEditor.value = state.previewText; syncEditorOverlay(); }
       syncEditorVisibility();
       revealSearchHit();
       const file = state.files.find(f => !f.dir && f.rel === msg.rel);
@@ -4588,7 +4601,22 @@ $("cfgSkillFree").addEventListener("keydown", (e) => {
 /* Explorer toolbar, filter and activity bar */
 $("newFileBtn").onclick = () => newWorkspaceEntry(false);
 $("newFolderBtn").onclick = () => newWorkspaceEntry(true);
-els.fileEditor.addEventListener("input", () => markDirty(true));
+function syncEditorOverlay() {
+  if (!state.editingFile || !state.openFile) return;
+  renderPreview(els.fileEditor.value, state.openFile);
+  els.fileEditor.style.height = Math.max(els.editorBody.clientHeight, els.previewCode.scrollHeight) + "px";
+  els.fileEditor.style.width = Math.max(els.editorBody.clientWidth, els.previewCode.scrollWidth) + "px";
+}
+els.fileEditor.addEventListener("input", () => { markDirty(true); syncEditorOverlay(); });
+els.fileEditor.addEventListener("scroll", () => {
+  els.editorBody.scrollTop = els.fileEditor.scrollTop;
+  els.editorBody.scrollLeft = els.fileEditor.scrollLeft;
+});
+els.editorBody.addEventListener("mousedown", (e) => {
+  if (!state.editingFile || state.previewTruncated) return;
+  if (e.target === els.fileEditor) return;
+  els.fileEditor.focus();
+});
 document.addEventListener("keydown", (e) => {
   if (!state.openFile || state.previewTruncated || state.liveOn || state.db.workbench) return;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
