@@ -21,6 +21,9 @@ const state = {
   toolOpen: new Map(),     // toolId -> user's explicit expand choice for one tool body
   view: "explorer",        // active sidebar view: "explorer" | "search" | "git" | "office"
   openFile: null,          // relative path currently previewed
+  selectedRel: "",         // last clicked tree path ("dir/" for folders)
+  editingFile: false,      // textarea edit mode for the open file
+  previewTruncated: false, // preview was clipped; editing is disabled
   openDiff: null,          // { rel, staged } when the editor shows a git diff
   previewText: "",         // last fileContent, so the md view can re-render without refetching
   mdView: "preview",       // "preview" | "code" for markdown files
@@ -49,6 +52,7 @@ const state = {
   codeInspect: false,      // click a code line to reference file:line in chat
   codePickAnchor: null,    // { path, line } for Shift-click range selection
   liveReturnFile: null,    // file preview to restore when Live is toggled off
+  teamAuth: { hasMembers: false, members: [], invites: [], me: null },
   terminal: {               // xterm views + their PTY backend ids (one per tab)
     open: false,
     tabs: [],               // { id, label, term, fit, el, alive }
@@ -93,6 +97,7 @@ const els = {
   model: $("modelSelect"), modelCustom: $("modelCustom"), preset: $("presetSelect"),
   send: $("sendBtn"), stop: $("stopBtn"), tree: $("fileTree"),
   preview: $("preview"), previewCode: $("previewCode"), previewMarkdown: $("previewMarkdown"),
+  fileEditor: $("fileEditor"),
   mdMode: $("mdMode"), mdPreviewBtn: $("mdPreviewBtn"), mdCodeBtn: $("mdCodeBtn"),
   editorBody: $("editorBody"),
   editorTabName: $("editorTabName"), editorTabIcon: $("editorTabIcon"),
@@ -397,9 +402,46 @@ function renderMarkdown(src, rel) {
   return box.innerHTML;
 }
 
+function canEditFile() {
+  return !!state.openFile && !state.liveOn && !state.db.workbench && !state.previewTruncated;
+}
+function updateEditButtons() {
+  const edit = $("editFileBtn");
+  const save = $("saveFileBtn");
+  const cancel = $("cancelEditBtn");
+  if (!edit || !save || !cancel) return;
+  edit.classList.toggle("hidden", state.editingFile);
+  save.classList.toggle("hidden", !state.editingFile);
+  cancel.classList.toggle("hidden", !state.editingFile);
+  edit.disabled = !canEditFile();
+  edit.title = state.previewTruncated ? "Preview truncated — edit in a full editor" : "Edit this file";
+  syncCodeInspectButton();
+}
+function enterEditMode() {
+  if (!canEditFile()) return;
+  state.editingFile = true;
+  els.fileEditor.value = state.previewText;
+  els.fileEditor.classList.remove("hidden");
+  els.previewCode.classList.add("hidden");
+  els.previewMarkdown.classList.add("hidden");
+  updateEditButtons();
+  els.fileEditor.focus();
+}
+function exitEditMode() {
+  state.editingFile = false;
+  els.fileEditor.classList.add("hidden");
+  renderPreview(state.previewText, state.openFile);
+  updateEditButtons();
+}
+function saveEdit() {
+  if (!state.editingFile || !state.openFile) return;
+  post({ type: "writeFile", rel: state.openFile, text: els.fileEditor.value });
+}
+
 function renderPreview(text, rel) {
   const lang = langOf(rel);
   const src = String(text ?? "").replace(/\r\n?/g, "\n");
+  if (state.editingFile) { state.previewText = src; return; }
   state.previewText = src;
   const lines = src.split("\n");
   // Very large previews render as plain text to keep the DOM responsive.
@@ -462,6 +504,9 @@ function setMdView(mode) {
 function resetEditor() {
   closeLive();
   hideDbWorkbench();
+  state.editingFile = false;
+  state.previewTruncated = false;
+  els.fileEditor.classList.add("hidden");
   state.pendingReveal = null;
   setCodeInspect(false);
   syncCodeInspectButton();
@@ -636,8 +681,7 @@ function renderOffice() {
     desk.setAttribute("aria-label", `${s.title || "Untitled"}, ${activity.label}`);
     desk.innerHTML =
       `<span class="od-screen" aria-hidden="true"><span class="od-code"></span></span>` +
-      avatarMarkup(avatar, agentHue(s), "") +
-      (activity.working ? '<span class="od-pulse" aria-hidden="true"></span>' : "") +
+      avatarMarkup(avatar, agentHue(s), "", activity.working ? '<span class="od-pulse" aria-hidden="true"></span>' : "") +
       `<span class="od-name">${esc(s.title || "Untitled")}</span>` +
       `<span class="od-status${activity.working ? " live" : ""}"><span class="od-dot"></span>${esc(activity.label)}</span>` +
       (activity.working ? '<span class="od-typing" aria-hidden="true"><i></i><i></i><i></i></span>' : "");
@@ -662,6 +706,23 @@ function setCollab(collab) {
     agents: Array.isArray(c.agents) ? c.agents : [],
     updatedAt: Number(c.updatedAt) || 0,
   };
+  if (state.view === "team") renderTeam();
+}
+
+function memberStoreKey(root) { return "opentui.memberToken." + String(root || ""); }
+function loadMemberToken(root) { try { return localStorage.getItem(memberStoreKey(root)) || ""; } catch { return ""; } }
+function saveMemberToken(root, token) { try { if (token) localStorage.setItem(memberStoreKey(root), token); else localStorage.removeItem(memberStoreKey(root)); } catch {} }
+function setTeamAuth(msg) {
+  if (!msg || typeof msg !== "object") return;
+  state.teamAuth = {
+    hasMembers: !!msg.hasMembers,
+    members: Array.isArray(msg.members) ? msg.members : [],
+    invites: Array.isArray(msg.invites) ? msg.invites : [],
+    me: msg.me || null,
+  };
+  if (state.teamAuth.me && state.teamAuth.me.role) {
+    // token is stored only on authJoined
+  }
   if (state.view === "team") renderTeam();
 }
 
@@ -712,8 +773,41 @@ function showTeamHint(text, kind = "info") {
   }, 4000);
 }
 
+function renderTeamAuth() {
+  const auth = state.teamAuth || { hasMembers:false, members:[], invites:[], me:null };
+  const root = state.root || "";
+  const me = auth.me;
+  const isOwner = !!me && me.role === "owner";
+  const hasMembers = !!auth.hasMembers;
+  const needsJoin = hasMembers && !me;
+  const canManage = !hasMembers || isOwner; // bootstrap: first user becomes owner
+  $("teamMemberCount").textContent = String((auth.members||[]).length || 0);
+  $("teamAuthStatus").textContent = !root ? "Buka workspace dulu."
+    : !hasMembers ? "Belum ada member. Buat invite pertama untuk jadi owner dan mulai kolaborasi."
+    : me ? `Login sebagai ${me.name} (${me.role}). Hanya member yang di-invite bisa kolaborasi.`
+    : "Workspace ini butuh invite token untuk kolaborasi.";
+  $("teamInviteOwner").classList.toggle("hidden", !root || !canManage);
+  $("teamJoinBox").classList.toggle("hidden", !root || !needsJoin);
+  $("teamMembers").innerHTML = (auth.members||[]).length ? (auth.members||[]).map(m =>
+    `<div class="team-agent">
+      <span class="ta-main">
+        <span class="ta-name">${esc(m.name||"Member")}${me && me.id===m.id ? " <em>you</em>" : ""}</span>
+        <span class="ta-status"><span class="team-dot${m.online ? " working" : ""}"></span>${esc(m.role||"member")}${m.online ? " · online" : ""}</span>
+      </span>
+      ${isOwner && m.role !== "owner" ? `<button type="button" class="tl-unlock" data-auth-act="remove-member" data-member-id="${esc(m.id)}">Remove</button>` : ""}
+    </div>`).join("") : '<p class="team-empty">Belum ada member.</p>';
+  const invites = auth.invites || [];
+  $("teamInvites").innerHTML = invites.length ? invites.map(inv =>
+    `<div class="team-task">
+      <div class="team-task-head"><span class="tt-status ${inv.usedBy ? "done":"todo"}">${inv.usedBy ? "used":"pending"}</span><span class="tt-title">${esc(inv.name||"Invite")}</span></div>
+      <span class="tt-owner">${esc(inv.tokenPreview||"")}</span>
+      <div class="tt-actions">${!inv.usedBy ? `<button type="button" data-auth-act="revoke-invite" data-invite-id="${esc(inv.id)}">Revoke</button>`:""}</div>
+    </div>`).join("") : "";
+}
+
 function renderTeam() {
   if (!els.teamPanel) return;
+  renderTeamAuth();
   const agents = teamAgents();
   const { tasks, notes, locks } = state.collab;
   const messages = state.collab.messages;
@@ -733,9 +827,13 @@ function renderTeam() {
     const self = a.sessionId === state.activeId;
     const live = a.status === "working";
     const avatar = a.avatar || agentInitials({ title: a.title, config: { persona: a.persona } });
+    const hue = agentHue({ id: a.sessionId, title: a.title });
+    const av = isImageAvatar(avatar)
+      ? `<span class="ta-avatar avatar-img" style="--hue:${hue}"><img src="${esc(avatar)}" alt="avatar"></span>`
+      : `<span class="ta-avatar${a.avatar ? " emoji" : ""}" style="--hue:${hue}">${esc(avatar)}</span>`;
     return `<button type="button" class="team-agent${self ? " active" : ""}" data-session="${esc(a.sessionId)}"
         title="${esc(a.title)} — ${live ? "working" : "idle"}">
-      <span class="ta-avatar${a.avatar ? " emoji" : ""}" style="--hue:${agentHue({ id: a.sessionId, title: a.title })}">${esc(avatar)}</span>
+      ${av}
       <span class="ta-main">
         <span class="ta-name">${esc(a.title || "Untitled")}${self ? ' <em>you</em>' : ""}</span>
         <span class="ta-status${live ? " live" : ""}"><span class="team-dot${live ? " working" : ""}"></span>${live ? "working" : "idle"}${a.persona ? ` · ${esc(a.persona)}` : ""}${a.agentLabel || a.agent ? ` · ${esc(a.agentLabel || a.agent)}` : ""}</span>
@@ -805,6 +903,13 @@ function renderTeam() {
 }
 
 function onTeamClick(e) {
+  const authEl = e.target.closest("[data-auth-act]");
+  if (authEl) {
+    const act = authEl.dataset.authAct;
+    if (act === "revoke-invite") post({ type: "revokeInvite", inviteId: authEl.dataset.inviteId || "" });
+    if (act === "remove-member") post({ type: "removeMember", memberId: authEl.dataset.memberId || "" });
+    return;
+  }
   const el = e.target.closest("[data-act], [data-session]");
   if (!el) return;
   if (el.dataset.session) {
@@ -1030,6 +1135,7 @@ function renderTree() {
         `<span class="name">${esc(e.name)}</span>` +
         (!e.dir && e.size ? `<span class="fsize">${fmtSize(e.size)}</span>` : "");
       row.onclick = () => {
+        state.selectedRel = e.path;
         if (e.dir) {
           if (query) { state.filter = ""; els.treeFilter.value = ""; }
           if (state.collapsed.has(e.path)) state.collapsed.delete(e.path);
@@ -1039,7 +1145,7 @@ function renderTree() {
           openPreview(e.path);
         }
       };
-      row.oncontextmenu = (ev) => openExplorerMenu(ev, e);
+      row.oncontextmenu = (ev) => { state.selectedRel = e.path; openExplorerMenu(ev, e); };
       frag.appendChild(row);
       if (e.dir && isOpen) walk(e, depth + 1);
     }
@@ -1260,6 +1366,36 @@ function copyText(text) {
   area.remove();
 }
 
+function parentOf(rel) {
+  const clean = String(rel || "").replace(/\/$/, "");
+  const i = clean.lastIndexOf("/");
+  return i < 0 ? "" : clean.slice(0, i);
+}
+function selectedFolder() {
+  const sel = state.selectedRel || state.openFile || "";
+  if (sel.endsWith("/")) return sel.replace(/\/$/, "");
+  return parentOf(sel);
+}
+function newWorkspaceEntry(dir, base = selectedFolder()) {
+  if (!state.root) { flashError("Open a workspace first."); return; }
+  const label = dir ? "Folder path (relative to workspace):" : "File name (relative to workspace):";
+  const name = window.prompt(label, base ? base + "/" : "");
+  if (!name || !name.trim()) return;
+  post({ type: "createWorkspaceEntry", rel: name.trim(), dir });
+}
+function renameWorkspaceEntry(entry) {
+  if (!state.root) { flashError("Open a workspace first."); return; }
+  const to = window.prompt("New path:", entry.path);
+  if (!to || !to.trim() || to.trim() === entry.path) return;
+  post({ type: "renameWorkspaceEntry", from: entry.path, to: to.trim() });
+}
+function deleteWorkspaceEntry(entry) {
+  if (!state.root) { flashError("Open a workspace first."); return; }
+  const what = entry.dir ? "folder" : "file";
+  if (!window.confirm(`Delete ${what} "${entry.path.replace(/\/$/, "")}"?`)) return;
+  post({ type: "deleteWorkspaceEntry", rel: entry.path });
+}
+
 function showCtxMenu(x, y, entry) {
   closeCtxMenu();
   const menu = els.ctxMenu;
@@ -1272,6 +1408,12 @@ function showCtxMenu(x, y, entry) {
     menu.appendChild(item);
   };
   if (!entry.dir) addItem("Open preview", () => openPreview(entry.path));
+  if (entry.dir) {
+    addItem("New file here", () => newWorkspaceEntry(false, entry.path.replace(/\/$/, "")));
+    addItem("New folder here", () => newWorkspaceEntry(true, entry.path.replace(/\/$/, "")));
+  }
+  addItem("Rename", () => renameWorkspaceEntry(entry));
+  addItem("Delete", () => deleteWorkspaceEntry(entry));
   addItem(entry.dir ? "Add folder to chat" : "Add file to chat",
     () => addComposerRef(entry.path, entry.dir ? "folder" : "file"));
   const sep = document.createElement("div");
@@ -1670,6 +1812,10 @@ function openPreview(rel, reveal) {
   if (state.liveOn) closeLive();
   hideDbWorkbench();
   state.openFile = rel;
+  state.selectedRel = rel;
+  state.editingFile = false;
+  state.previewTruncated = false;
+  els.fileEditor.classList.add("hidden");
   state.openDiff = null;
   state.pendingReveal = reveal
     ? { rel, line: reveal.line, column: reveal.column, length: reveal.length }
@@ -1694,7 +1840,7 @@ function openPreview(rel, reveal) {
   els.statusSize.textContent = "";
   renderTree();
   syncPanelGrips();
-  syncCodeInspectButton();
+  updateEditButtons();
   post({ type: "readFile", rel });
 }
 function closePreview() {
@@ -1862,7 +2008,7 @@ function setCodeInspect(on) {
 }
 
 function syncCodeInspectButton() {
-  const available = !!(state.openFile && !state.liveOn && !state.db.workbench);
+  const available = !!(state.openFile && !state.liveOn && !state.db.workbench && !state.editingFile);
   els.codeInspectGroup?.classList.toggle("hidden", !available);
   if (!available && state.codeInspect) setCodeInspect(false);
 }
@@ -3357,6 +3503,10 @@ function handleHostMessage(msg) {
       const rootChanged = state.root !== msg.root;
       state.root = msg.root; state.files = msg.files || []; state.context = msg.context || [];
       setCollab(msg.collab);
+      state.teamAuth = { hasMembers: false, members: [], invites: [], me: null };
+      const savedToken = loadMemberToken(msg.root);
+      if (savedToken) post({ type: "authResume", token: savedToken });
+      else post({ type: "getTeamAuth" });
       state.collapsed.clear(); state.openFile = null; state.openDiff = null; state.filter = "";
       els.treeFilter.value = "";
       els.preview.classList.add("hidden"); els.resizePreview.classList.add("hidden");
@@ -3401,6 +3551,28 @@ function handleHostMessage(msg) {
       break;
     case "collabUpdated":
       setCollab(msg.collab);
+      if (active()) renderAll();
+      break;
+    case "authState":
+      setTeamAuth(msg);
+      break;
+    case "authRequired":
+      if (state.root) saveMemberToken(state.root, "");
+      setTeamAuth({ ...(state.teamAuth||{}), me: null, hasMembers: true });
+      if (msg.message) showTeamHint(msg.message, "error");
+      break;
+    case "inviteCreated":
+      if (msg.invite?.token) {
+        const f = $("teamInviteToken"); if (f) f.value = msg.invite.token;
+        const b = $("teamCopyInvite"); if (b) b.disabled = false;
+        showTeamHint("Invite dibuat. Kirim token ke member.", "ok");
+      }
+      break;
+    case "authJoined":
+      if (state.root && msg.token) saveMemberToken(state.root, msg.token);
+      setTeamAuth({ ...(state.teamAuth||{}), me: msg.me || null });
+      if (msg.me) showTeamHint(`Bergabung sebagai ${msg.me.name}.`, "ok");
+      post({ type: "getCollab" });
       break;
     case "agentMessage": {
       const s = state.sessions.find(x => x.id === msg.sessionId);
@@ -3413,12 +3585,31 @@ function handleHostMessage(msg) {
     }
     case "fileContent": {
       if (state.openFile !== msg.rel) break;
+      state.previewTruncated = !!msg.truncated;
       renderPreview(msg.text, msg.rel);
+      updateEditButtons();
       revealSearchHit();
       const file = state.files.find(f => !f.dir && f.rel === msg.rel);
       els.statusSize.textContent = file ? fmtSize(file.size) : "";
       els.truncatedNote.textContent = "Preview truncated at 512 KB — open the file in your editor for the rest.";
       els.truncatedNote.classList.toggle("hidden", !msg.truncated);
+      break;
+    }
+    case "workspaceEntry": {
+      if (msg.action === "create" && msg.dir === false && msg.rel) openPreview(msg.rel);
+      if (msg.action === "delete" && state.openFile
+          && (state.openFile === msg.rel || state.openFile.startsWith(String(msg.rel) + "/"))) closePreview();
+      if (msg.action === "rename" && state.openFile) {
+        if (state.openFile === msg.from) openPreview(msg.to);
+        else if (state.openFile.startsWith(String(msg.from) + "/")) closePreview();
+      }
+      if (state.selectedRel && msg.action === "delete"
+          && (state.selectedRel === msg.rel || state.selectedRel.startsWith(String(msg.rel) + "/"))) state.selectedRel = "";
+      if (state.selectedRel && msg.action === "rename" && state.selectedRel === msg.from) state.selectedRel = msg.to;
+      if (msg.action === "update" && state.openFile === msg.rel && state.editingFile) {
+        exitEditMode();
+        post({ type: "readFile", rel: state.openFile });
+      }
       break;
     }
     case "searchResults": {
@@ -3809,12 +4000,12 @@ let cfgAvatar = "";
 function isImageAvatar(v) {
   return typeof v === "string" && v.startsWith("data:image/");
 }
-function avatarMarkup(value, hue, sizeClass) {
+function avatarMarkup(value, hue, sizeClass, extraHtml = "") {
   const v = String(value || "");
   if (isImageAvatar(v)) {
-    return `<span class="od-avatar avatar-img ${sizeClass||""}" style="--hue:${hue}"><img src="${esc(v)}" alt="avatar"></span>`;
+    return `<span class="od-avatar avatar-img ${sizeClass||""}" style="--hue:${hue}"><img src="${esc(v)}" alt="avatar">${extraHtml}</span>`;
   }
-  return `<span class="od-avatar${v ? " emoji" : ""} ${sizeClass||""}" style="--hue:${hue}">${esc(v)}</span>`;
+  return `<span class="od-avatar${v ? " emoji" : ""} ${sizeClass||""}" style="--hue:${hue}">${esc(v)}${extraHtml}</span>`;
 }
 function openConfig() {
   const s = active();
@@ -3874,7 +4065,7 @@ function populateAgentConfigSelect(selectedId) {
   sel.value = agents.some(a => a.id === wanted) ? wanted : (agents[0]?.id || wanted);
   return sel.value || wanted;
 }
-function closeConfig() { $("configModal").classList.add("hidden"); cfgDraft = null; cfgAvatar = ""; }
+function closeConfig() { $("configModal").classList.add("hidden"); cfgDraft = null; cfgAvatar = ""; const up=$("cfgAvatarUpload"); if(up) up.value=""; }
 
 /* ── Inline rename ───────────────────────────────────────── */
 function renameSession(s) {
@@ -4352,6 +4543,19 @@ $("cfgSkillFree").addEventListener("keydown", (e) => {
 });
 
 /* Explorer toolbar, filter and activity bar */
+$("newFileBtn").onclick = () => newWorkspaceEntry(false);
+$("newFolderBtn").onclick = () => newWorkspaceEntry(true);
+$("editFileBtn").onclick = () => enterEditMode();
+$("saveFileBtn").onclick = () => saveEdit();
+$("cancelEditBtn").onclick = () => exitEditMode();
+document.addEventListener("keydown", (e) => {
+  if (!state.editingFile) return;
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+    e.preventDefault(); e.stopPropagation(); saveEdit();
+  } else if (e.key === "Escape") {
+    e.preventDefault(); e.stopPropagation(); exitEditMode();
+  }
+}, true);
 $("refreshTree").onclick = () => {
   if (state.view === "git") { post({ type: "gitRefresh" }); return; }
   if (state.view === "search") { queueSearch(0); return; }
@@ -4430,6 +4634,23 @@ els.teamNoteSend.onclick = () => {
 };
 els.teamNoteInput.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); els.teamNoteSend.click(); }
+});
+$("teamCreateInvite")?.addEventListener("click", () => {
+  const inviteName = $("teamInviteName")?.value.trim() || "Member";
+  const name = (state.teamAuth?.me?.name) || $("teamJoinName")?.value.trim() || "Owner";
+  post({ type: "createInvite", inviteName, name });
+});
+$("teamCopyInvite")?.addEventListener("click", async () => {
+  const token = $("teamInviteToken")?.value.trim();
+  if (!token) return;
+  try { await navigator.clipboard.writeText(token); showTeamHint("Invite token disalin.", "ok"); }
+  catch { $("teamInviteToken")?.select(); document.execCommand("copy"); showTeamHint("Invite token disalin.", "ok"); }
+});
+$("teamJoinBtn")?.addEventListener("click", () => {
+  const token = $("teamJoinToken")?.value.trim();
+  const name = $("teamJoinName")?.value.trim() || "Member";
+  if (!token) { showTeamHint("Invite token wajib diisi.", "error"); return; }
+  post({ type: "acceptInvite", token, name });
 });
 function sendTeamMessage(broadcast) {
   if (!state.activeId) { showTeamHint("Select a session before messaging another agent.", "error"); return; }

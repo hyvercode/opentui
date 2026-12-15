@@ -43,6 +43,8 @@ export interface SearchOptions {
 }
 
 const SKIP = new Set(["node_modules", ".git", ".opentui", "dist", "out", "build", ".DS_Store"]);
+const PROTECTED = new Set(["node_modules", ".git", ".opentui"]);
+const MAX_WRITE = 1024 * 1024;
 const MAX_FILES = 5000;
 /** Text search only reads reasonably sized files and stops at a hard result cap. */
 const MAX_SEARCH_FILE = 512 * 1024;
@@ -145,6 +147,67 @@ export class Workspace {
     if (!stat.isFile()) throw new Error("not a file");
     if (stat.size > 10 * 1024 * 1024) throw new Error("file too large");
     return fs.readFile(abs);
+  }
+
+  /** Validates a user-supplied path for mutation; never allows root/protected paths. */
+  private mutableRel(rel: string): string {
+    const clean = String(rel ?? "").replace(/\\/g, "/").replace(/^\/+/, "").trim().replace(/\/+$/, "");
+    if (!clean) throw new Error("Path is required.");
+    if (path.isAbsolute(clean) || clean.split("/").includes("..")) throw new Error("Use a workspace-relative path.");
+    const segments = clean.split("/").filter(Boolean);
+    if (segments.some(x => PROTECTED.has(x))) throw new Error(`Cannot modify protected path: ${clean}`);
+    this.resolveSafe(clean);
+    return clean;
+  }
+
+  /** Creates an empty file or folder (parents are created as needed). */
+  async create(rel: string, dir: boolean): Promise<string> {
+    const clean = this.mutableRel(rel);
+    const abs = this.resolveSafe(clean);
+    await fs.mkdir(path.dirname(abs), { recursive: true });
+    if (dir) await fs.mkdir(abs);
+    else await fs.writeFile(abs, "", { encoding: "utf8", flag: "wx" });
+    return clean;
+  }
+
+  /** Saves text to an existing file. Refuses directories and oversized writes. */
+  async write(rel: string, text: string): Promise<string> {
+    const clean = this.mutableRel(rel);
+    const abs = this.resolveSafe(clean);
+    const stat = await fs.stat(abs).catch(() => null);
+    if (!stat || !stat.isFile()) throw new Error("File not found.");
+    const body = String(text ?? "");
+    if (body.length > MAX_WRITE) throw new Error("File is too large to edit here (max 1 MB).");
+    await fs.writeFile(abs, body, "utf8");
+    return clean;
+  }
+
+  /** Renames/moves a file or folder inside the workspace. */
+  async rename(fromRel: string, toRel: string): Promise<{ from: string; to: string }> {
+    const from = this.mutableRel(fromRel);
+    const to = this.mutableRel(toRel);
+    if (from === to) throw new Error("Source and destination are the same.");
+    const absFrom = this.resolveSafe(from);
+    const absTo = this.resolveSafe(to);
+    const stat = await fs.stat(absFrom).catch(() => null);
+    if (!stat) throw new Error("Source not found.");
+    if (stat.isDirectory() && (absTo === absFrom || absTo.startsWith(absFrom + path.sep))) {
+      throw new Error("A folder cannot be moved into itself.");
+    }
+    if (await fs.stat(absTo).catch(() => null)) throw new Error("Destination already exists.");
+    await fs.mkdir(path.dirname(absTo), { recursive: true });
+    await fs.rename(absFrom, absTo);
+    return { from, to };
+  }
+
+  /** Deletes a file or folder; protected paths and the workspace root are refused. */
+  async remove(rel: string): Promise<string> {
+    const clean = this.mutableRel(rel);
+    const abs = this.resolveSafe(clean);
+    const stat = await fs.stat(abs).catch(() => null);
+    if (!stat) throw new Error("Path not found.");
+    await fs.rm(abs, { recursive: stat.isDirectory(), force: false });
+    return clean;
   }
 
   /** Snapshot of the tree used as the workspace's shared context baseline. */

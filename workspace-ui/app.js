@@ -21,6 +21,9 @@ const state = {
   toolOpen: new Map(),     // toolId -> user's explicit expand choice for one tool body
   view: "explorer",        // active sidebar view: "explorer" | "search" | "git" | "office"
   openFile: null,          // relative path currently previewed
+  selectedRel: "",         // last clicked tree path ("dir/" for folders)
+  editingFile: false,      // textarea edit mode for the open file
+  previewTruncated: false, // preview was clipped; editing is disabled
   openDiff: null,          // { rel, staged } when the editor shows a git diff
   previewText: "",         // last fileContent, so the md view can re-render without refetching
   mdView: "preview",       // "preview" | "code" for markdown files
@@ -94,6 +97,7 @@ const els = {
   model: $("modelSelect"), modelCustom: $("modelCustom"), preset: $("presetSelect"),
   send: $("sendBtn"), stop: $("stopBtn"), tree: $("fileTree"),
   preview: $("preview"), previewCode: $("previewCode"), previewMarkdown: $("previewMarkdown"),
+  fileEditor: $("fileEditor"),
   mdMode: $("mdMode"), mdPreviewBtn: $("mdPreviewBtn"), mdCodeBtn: $("mdCodeBtn"),
   editorBody: $("editorBody"),
   editorTabName: $("editorTabName"), editorTabIcon: $("editorTabIcon"),
@@ -398,9 +402,46 @@ function renderMarkdown(src, rel) {
   return box.innerHTML;
 }
 
+function canEditFile() {
+  return !!state.openFile && !state.liveOn && !state.db.workbench && !state.previewTruncated;
+}
+function updateEditButtons() {
+  const edit = $("editFileBtn");
+  const save = $("saveFileBtn");
+  const cancel = $("cancelEditBtn");
+  if (!edit || !save || !cancel) return;
+  edit.classList.toggle("hidden", state.editingFile);
+  save.classList.toggle("hidden", !state.editingFile);
+  cancel.classList.toggle("hidden", !state.editingFile);
+  edit.disabled = !canEditFile();
+  edit.title = state.previewTruncated ? "Preview truncated — edit in a full editor" : "Edit this file";
+  syncCodeInspectButton();
+}
+function enterEditMode() {
+  if (!canEditFile()) return;
+  state.editingFile = true;
+  els.fileEditor.value = state.previewText;
+  els.fileEditor.classList.remove("hidden");
+  els.previewCode.classList.add("hidden");
+  els.previewMarkdown.classList.add("hidden");
+  updateEditButtons();
+  els.fileEditor.focus();
+}
+function exitEditMode() {
+  state.editingFile = false;
+  els.fileEditor.classList.add("hidden");
+  renderPreview(state.previewText, state.openFile);
+  updateEditButtons();
+}
+function saveEdit() {
+  if (!state.editingFile || !state.openFile) return;
+  post({ type: "writeFile", rel: state.openFile, text: els.fileEditor.value });
+}
+
 function renderPreview(text, rel) {
   const lang = langOf(rel);
   const src = String(text ?? "").replace(/\r\n?/g, "\n");
+  if (state.editingFile) { state.previewText = src; return; }
   state.previewText = src;
   const lines = src.split("\n");
   // Very large previews render as plain text to keep the DOM responsive.
@@ -463,6 +504,9 @@ function setMdView(mode) {
 function resetEditor() {
   closeLive();
   hideDbWorkbench();
+  state.editingFile = false;
+  state.previewTruncated = false;
+  els.fileEditor.classList.add("hidden");
   state.pendingReveal = null;
   setCodeInspect(false);
   syncCodeInspectButton();
@@ -1091,6 +1135,7 @@ function renderTree() {
         `<span class="name">${esc(e.name)}</span>` +
         (!e.dir && e.size ? `<span class="fsize">${fmtSize(e.size)}</span>` : "");
       row.onclick = () => {
+        state.selectedRel = e.path;
         if (e.dir) {
           if (query) { state.filter = ""; els.treeFilter.value = ""; }
           if (state.collapsed.has(e.path)) state.collapsed.delete(e.path);
@@ -1100,7 +1145,7 @@ function renderTree() {
           openPreview(e.path);
         }
       };
-      row.oncontextmenu = (ev) => openExplorerMenu(ev, e);
+      row.oncontextmenu = (ev) => { state.selectedRel = e.path; openExplorerMenu(ev, e); };
       frag.appendChild(row);
       if (e.dir && isOpen) walk(e, depth + 1);
     }
@@ -1321,6 +1366,36 @@ function copyText(text) {
   area.remove();
 }
 
+function parentOf(rel) {
+  const clean = String(rel || "").replace(/\/$/, "");
+  const i = clean.lastIndexOf("/");
+  return i < 0 ? "" : clean.slice(0, i);
+}
+function selectedFolder() {
+  const sel = state.selectedRel || state.openFile || "";
+  if (sel.endsWith("/")) return sel.replace(/\/$/, "");
+  return parentOf(sel);
+}
+function newWorkspaceEntry(dir, base = selectedFolder()) {
+  if (!state.root) { flashError("Open a workspace first."); return; }
+  const label = dir ? "Folder path (relative to workspace):" : "File name (relative to workspace):";
+  const name = window.prompt(label, base ? base + "/" : "");
+  if (!name || !name.trim()) return;
+  post({ type: "createWorkspaceEntry", rel: name.trim(), dir });
+}
+function renameWorkspaceEntry(entry) {
+  if (!state.root) { flashError("Open a workspace first."); return; }
+  const to = window.prompt("New path:", entry.path);
+  if (!to || !to.trim() || to.trim() === entry.path) return;
+  post({ type: "renameWorkspaceEntry", from: entry.path, to: to.trim() });
+}
+function deleteWorkspaceEntry(entry) {
+  if (!state.root) { flashError("Open a workspace first."); return; }
+  const what = entry.dir ? "folder" : "file";
+  if (!window.confirm(`Delete ${what} "${entry.path.replace(/\/$/, "")}"?`)) return;
+  post({ type: "deleteWorkspaceEntry", rel: entry.path });
+}
+
 function showCtxMenu(x, y, entry) {
   closeCtxMenu();
   const menu = els.ctxMenu;
@@ -1333,6 +1408,12 @@ function showCtxMenu(x, y, entry) {
     menu.appendChild(item);
   };
   if (!entry.dir) addItem("Open preview", () => openPreview(entry.path));
+  if (entry.dir) {
+    addItem("New file here", () => newWorkspaceEntry(false, entry.path.replace(/\/$/, "")));
+    addItem("New folder here", () => newWorkspaceEntry(true, entry.path.replace(/\/$/, "")));
+  }
+  addItem("Rename", () => renameWorkspaceEntry(entry));
+  addItem("Delete", () => deleteWorkspaceEntry(entry));
   addItem(entry.dir ? "Add folder to chat" : "Add file to chat",
     () => addComposerRef(entry.path, entry.dir ? "folder" : "file"));
   const sep = document.createElement("div");
@@ -1731,6 +1812,10 @@ function openPreview(rel, reveal) {
   if (state.liveOn) closeLive();
   hideDbWorkbench();
   state.openFile = rel;
+  state.selectedRel = rel;
+  state.editingFile = false;
+  state.previewTruncated = false;
+  els.fileEditor.classList.add("hidden");
   state.openDiff = null;
   state.pendingReveal = reveal
     ? { rel, line: reveal.line, column: reveal.column, length: reveal.length }
@@ -1755,7 +1840,7 @@ function openPreview(rel, reveal) {
   els.statusSize.textContent = "";
   renderTree();
   syncPanelGrips();
-  syncCodeInspectButton();
+  updateEditButtons();
   post({ type: "readFile", rel });
 }
 function closePreview() {
@@ -1923,7 +2008,7 @@ function setCodeInspect(on) {
 }
 
 function syncCodeInspectButton() {
-  const available = !!(state.openFile && !state.liveOn && !state.db.workbench);
+  const available = !!(state.openFile && !state.liveOn && !state.db.workbench && !state.editingFile);
   els.codeInspectGroup?.classList.toggle("hidden", !available);
   if (!available && state.codeInspect) setCodeInspect(false);
 }
@@ -3500,12 +3585,31 @@ function handleHostMessage(msg) {
     }
     case "fileContent": {
       if (state.openFile !== msg.rel) break;
+      state.previewTruncated = !!msg.truncated;
       renderPreview(msg.text, msg.rel);
+      updateEditButtons();
       revealSearchHit();
       const file = state.files.find(f => !f.dir && f.rel === msg.rel);
       els.statusSize.textContent = file ? fmtSize(file.size) : "";
       els.truncatedNote.textContent = "Preview truncated at 512 KB — open the file in your editor for the rest.";
       els.truncatedNote.classList.toggle("hidden", !msg.truncated);
+      break;
+    }
+    case "workspaceEntry": {
+      if (msg.action === "create" && msg.dir === false && msg.rel) openPreview(msg.rel);
+      if (msg.action === "delete" && state.openFile
+          && (state.openFile === msg.rel || state.openFile.startsWith(String(msg.rel) + "/"))) closePreview();
+      if (msg.action === "rename" && state.openFile) {
+        if (state.openFile === msg.from) openPreview(msg.to);
+        else if (state.openFile.startsWith(String(msg.from) + "/")) closePreview();
+      }
+      if (state.selectedRel && msg.action === "delete"
+          && (state.selectedRel === msg.rel || state.selectedRel.startsWith(String(msg.rel) + "/"))) state.selectedRel = "";
+      if (state.selectedRel && msg.action === "rename" && state.selectedRel === msg.from) state.selectedRel = msg.to;
+      if (msg.action === "update" && state.openFile === msg.rel && state.editingFile) {
+        exitEditMode();
+        post({ type: "readFile", rel: state.openFile });
+      }
       break;
     }
     case "searchResults": {
@@ -4439,6 +4543,19 @@ $("cfgSkillFree").addEventListener("keydown", (e) => {
 });
 
 /* Explorer toolbar, filter and activity bar */
+$("newFileBtn").onclick = () => newWorkspaceEntry(false);
+$("newFolderBtn").onclick = () => newWorkspaceEntry(true);
+$("editFileBtn").onclick = () => enterEditMode();
+$("saveFileBtn").onclick = () => saveEdit();
+$("cancelEditBtn").onclick = () => exitEditMode();
+document.addEventListener("keydown", (e) => {
+  if (!state.editingFile) return;
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+    e.preventDefault(); e.stopPropagation(); saveEdit();
+  } else if (e.key === "Escape") {
+    e.preventDefault(); e.stopPropagation(); exitEditMode();
+  }
+}, true);
 $("refreshTree").onclick = () => {
   if (state.view === "git") { post({ type: "gitRefresh" }); return; }
   if (state.view === "search") { queueSearch(0); return; }

@@ -192,6 +192,14 @@ async function isOwner(ws: WebSocket): Promise<boolean> {
   const m = await requireMember(ws);
   return !!m && m.role === "owner";
 }
+async function canMutateWorkspace(ws: WebSocket): Promise<boolean> {
+  if (!state.workspace) { send(ws, { type: "error", message: "Open a workspace first." }); return false; }
+  return !!(await requireMember(ws));
+}
+async function commitWorkspaceChange(payload: Record<string, unknown>): Promise<void> {
+  await refreshIndex();
+  broadcast({ type: "workspaceEntry", ...payload, at: Date.now() });
+}
 /** Persist sessions into the workspace memory; never blocks the stream. */
 function remember(): void {
   if (!state.workspace) return;
@@ -1031,6 +1039,39 @@ function onConnection(ws: WebSocket): void {
         state.workspace.read(String(m.rel))
           .then(r => send(ws, { type: "fileContent", rel: String(m.rel), text: r.text, truncated: r.truncated }))
           .catch((e: Error) => send(ws, { type: "error", message: e.message }));
+        break;
+      }
+      case "createWorkspaceEntry": {
+        if (!await canMutateWorkspace(ws)) break;
+        try {
+          const dir = m.dir === true;
+          const rel = await state.workspace!.create(String(m.rel ?? ""), dir);
+          await commitWorkspaceChange({ action: "create", rel, dir });
+        } catch (err) { send(ws, { type: "error", message: errorMessage(err) }); }
+        break;
+      }
+      case "writeFile": {
+        if (!await canMutateWorkspace(ws)) break;
+        try {
+          const rel = await state.workspace!.write(String(m.rel ?? ""), String(m.text ?? ""));
+          await commitWorkspaceChange({ action: "update", rel });
+        } catch (err) { send(ws, { type: "error", message: errorMessage(err) }); }
+        break;
+      }
+      case "renameWorkspaceEntry": {
+        if (!await canMutateWorkspace(ws)) break;
+        try {
+          const moved = await state.workspace!.rename(String(m.from ?? ""), String(m.to ?? ""));
+          await commitWorkspaceChange({ action: "rename", from: moved.from, to: moved.to });
+        } catch (err) { send(ws, { type: "error", message: errorMessage(err) }); }
+        break;
+      }
+      case "deleteWorkspaceEntry": {
+        if (!await canMutateWorkspace(ws)) break;
+        try {
+          const rel = await state.workspace!.remove(String(m.rel ?? ""));
+          await commitWorkspaceChange({ action: "delete", rel });
+        } catch (err) { send(ws, { type: "error", message: errorMessage(err) }); }
         break;
       }
       case "detectRun": {

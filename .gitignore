@@ -11,4 +11,5 @@ media/app.js
 media/styles.css
 media/index.html
 docs/
-dist/.env
+dist/
+.env

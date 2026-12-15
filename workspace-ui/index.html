@@ -85,6 +85,8 @@
       <header class="side-head">
         <span class="side-title" id="sideTitle">Explorer</span>
         <span class="side-actions">
+          <button id="newFileBtn" class="side-action" title="New file" aria-label="New file"><span aria-hidden="true">＋</span></button>
+          <button id="newFolderBtn" class="side-action" title="New folder" aria-label="New folder"><span aria-hidden="true">▣</span></button>
           <button id="refreshTree" class="side-action" title="Refresh" aria-label="Refresh">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>
           </button>
@@ -332,6 +334,11 @@
           <button id="mdPreviewBtn" class="md-mode-btn active" aria-pressed="true">Preview</button>
           <button id="mdCodeBtn" class="md-mode-btn" aria-pressed="false">Code</button>
         </div>
+        <div class="md-mode" role="group" aria-label="File edit">
+          <button id="editFileBtn" class="md-mode-btn" title="Edit this file" disabled>Edit</button>
+          <button id="saveFileBtn" class="md-mode-btn hidden" title="Save file (Ctrl/Cmd+S)">Save</button>
+          <button id="cancelEditBtn" class="md-mode-btn hidden" title="Cancel editing">Cancel</button>
+        </div>
         <div id="codeInspectGroup" class="md-mode hidden" role="group" aria-label="Code inspect">
           <button id="codeInspect" class="md-mode-btn" aria-pressed="false"
                   title="Pick code lines — click a line (Shift-click for a range) to attach file:line to the next message">⌖ Inspect</button>
@@ -354,6 +361,7 @@
       </div>
       <div id="editorBody" class="editor-body">
         <div id="previewCode" class="code-view" role="region" aria-label="File content" tabindex="0"></div>
+        <textarea id="fileEditor" class="file-editor hidden" spellcheck="false" autocomplete="off" aria-label="File editor"></textarea>
         <article id="previewMarkdown" class="md-view hidden" role="region" aria-label="Markdown preview"></article>
         <iframe id="liveFrame" class="live-frame hidden" title="Live preview"></iframe>
         <div id="liveEmpty" class="live-empty hidden">

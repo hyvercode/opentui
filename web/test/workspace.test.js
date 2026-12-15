@@ -60,3 +60,27 @@ test("contextList returns small files only", async () => {
   const ctx = await ws.contextList();
   assert.deepEqual(ctx, ["small.txt"]);
 });
+
+
+test("create/write/rename/remove files and folders safely", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "opentui-ws-edit-"));
+  const ws = new Workspace(root);
+
+  assert.equal(await ws.create("src/notes.txt", false), "src/notes.txt");
+  assert.equal(fs.readFileSync(path.join(root, "src", "notes.txt"), "utf8"), "");
+  await ws.write("src/notes.txt", "hello");
+  assert.equal((await ws.read("src/notes.txt")).text, "hello");
+
+  await ws.create("src/lib", true);
+  assert.equal(fs.statSync(path.join(root, "src", "lib")).isDirectory(), true);
+  await ws.rename("src/notes.txt", "src/lib/notes.txt");
+  assert.equal(fs.existsSync(path.join(root, "src", "notes.txt")), false);
+  assert.equal((await ws.read("src/lib/notes.txt")).text, "hello");
+
+  await assert.rejects(() => ws.remove(".git"), /protected path/);
+  await assert.rejects(() => ws.create("../escape.txt", false), /workspace-relative/);
+  await assert.rejects(() => ws.write("src/lib", "x"), /File not found/);
+
+  await ws.remove("src");
+  assert.equal(fs.existsSync(path.join(root, "src")), false);
+});
