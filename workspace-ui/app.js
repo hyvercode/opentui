@@ -49,6 +49,7 @@ const state = {
   codeInspect: false,      // click a code line to reference file:line in chat
   codePickAnchor: null,    // { path, line } for Shift-click range selection
   liveReturnFile: null,    // file preview to restore when Live is toggled off
+  teamAuth: { hasMembers: false, members: [], invites: [], me: null },
   terminal: {               // xterm views + their PTY backend ids (one per tab)
     open: false,
     tabs: [],               // { id, label, term, fit, el, alive }
@@ -664,6 +665,23 @@ function setCollab(collab) {
   if (state.view === "team") renderTeam();
 }
 
+function memberStoreKey(root) { return "opentui.memberToken." + String(root || ""); }
+function loadMemberToken(root) { try { return localStorage.getItem(memberStoreKey(root)) || ""; } catch { return ""; } }
+function saveMemberToken(root, token) { try { if (token) localStorage.setItem(memberStoreKey(root), token); else localStorage.removeItem(memberStoreKey(root)); } catch {} }
+function setTeamAuth(msg) {
+  if (!msg || typeof msg !== "object") return;
+  state.teamAuth = {
+    hasMembers: !!msg.hasMembers,
+    members: Array.isArray(msg.members) ? msg.members : [],
+    invites: Array.isArray(msg.invites) ? msg.invites : [],
+    me: msg.me || null,
+  };
+  if (state.teamAuth.me && state.teamAuth.me.role) {
+    // token is stored only on authJoined
+  }
+  if (state.view === "team") renderTeam();
+}
+
 function teamAgents() {
   if (state.collab.agents.length) {
     return state.collab.agents.map(a => ({
@@ -711,8 +729,41 @@ function showTeamHint(text, kind = "info") {
   }, 4000);
 }
 
+function renderTeamAuth() {
+  const auth = state.teamAuth || { hasMembers:false, members:[], invites:[], me:null };
+  const root = state.root || "";
+  const me = auth.me;
+  const isOwner = !!me && me.role === "owner";
+  const hasMembers = !!auth.hasMembers;
+  const needsJoin = hasMembers && !me;
+  const canManage = !hasMembers || isOwner; // bootstrap: first user becomes owner
+  $("teamMemberCount").textContent = String((auth.members||[]).length || 0);
+  $("teamAuthStatus").textContent = !root ? "Buka workspace dulu."
+    : !hasMembers ? "Belum ada member. Buat invite pertama untuk jadi owner dan mulai kolaborasi."
+    : me ? `Login sebagai ${me.name} (${me.role}). Hanya member yang di-invite bisa kolaborasi.`
+    : "Workspace ini butuh invite token untuk kolaborasi.";
+  $("teamInviteOwner").classList.toggle("hidden", !root || !canManage);
+  $("teamJoinBox").classList.toggle("hidden", !root || !needsJoin);
+  $("teamMembers").innerHTML = (auth.members||[]).length ? (auth.members||[]).map(m =>
+    `<div class="team-agent">
+      <span class="ta-main">
+        <span class="ta-name">${esc(m.name||"Member")}${me && me.id===m.id ? " <em>you</em>" : ""}</span>
+        <span class="ta-status"><span class="team-dot${m.online ? " working" : ""}"></span>${esc(m.role||"member")}${m.online ? " · online" : ""}</span>
+      </span>
+      ${isOwner && m.role !== "owner" ? `<button type="button" class="tl-unlock" data-auth-act="remove-member" data-member-id="${esc(m.id)}">Remove</button>` : ""}
+    </div>`).join("") : '<p class="team-empty">Belum ada member.</p>';
+  const invites = auth.invites || [];
+  $("teamInvites").innerHTML = invites.length ? invites.map(inv =>
+    `<div class="team-task">
+      <div class="team-task-head"><span class="tt-status ${inv.usedBy ? "done":"todo"}">${inv.usedBy ? "used":"pending"}</span><span class="tt-title">${esc(inv.name||"Invite")}</span></div>
+      <span class="tt-owner">${esc(inv.tokenPreview||"")}</span>
+      <div class="tt-actions">${!inv.usedBy ? `<button type="button" data-auth-act="revoke-invite" data-invite-id="${esc(inv.id)}">Revoke</button>`:""}</div>
+    </div>`).join("") : "";
+}
+
 function renderTeam() {
   if (!els.teamPanel) return;
+  renderTeamAuth();
   const agents = teamAgents();
   const { tasks, notes, locks } = state.collab;
   const messages = state.collab.messages;
@@ -808,6 +859,13 @@ function renderTeam() {
 }
 
 function onTeamClick(e) {
+  const authEl = e.target.closest("[data-auth-act]");
+  if (authEl) {
+    const act = authEl.dataset.authAct;
+    if (act === "revoke-invite") post({ type: "revokeInvite", inviteId: authEl.dataset.inviteId || "" });
+    if (act === "remove-member") post({ type: "removeMember", memberId: authEl.dataset.memberId || "" });
+    return;
+  }
   const el = e.target.closest("[data-act], [data-session]");
   if (!el) return;
   if (el.dataset.session) {
@@ -3360,6 +3418,10 @@ function handleHostMessage(msg) {
       const rootChanged = state.root !== msg.root;
       state.root = msg.root; state.files = msg.files || []; state.context = msg.context || [];
       setCollab(msg.collab);
+      state.teamAuth = { hasMembers: false, members: [], invites: [], me: null };
+      const savedToken = loadMemberToken(msg.root);
+      if (savedToken) post({ type: "authResume", token: savedToken });
+      else post({ type: "getTeamAuth" });
       state.collapsed.clear(); state.openFile = null; state.openDiff = null; state.filter = "";
       els.treeFilter.value = "";
       els.preview.classList.add("hidden"); els.resizePreview.classList.add("hidden");
@@ -3404,6 +3466,28 @@ function handleHostMessage(msg) {
       break;
     case "collabUpdated":
       setCollab(msg.collab);
+      if (active()) renderAll();
+      break;
+    case "authState":
+      setTeamAuth(msg);
+      break;
+    case "authRequired":
+      if (state.root) saveMemberToken(state.root, "");
+      setTeamAuth({ ...(state.teamAuth||{}), me: null, hasMembers: true });
+      if (msg.message) showTeamHint(msg.message, "error");
+      break;
+    case "inviteCreated":
+      if (msg.invite?.token) {
+        const f = $("teamInviteToken"); if (f) f.value = msg.invite.token;
+        const b = $("teamCopyInvite"); if (b) b.disabled = false;
+        showTeamHint("Invite dibuat. Kirim token ke member.", "ok");
+      }
+      break;
+    case "authJoined":
+      if (state.root && msg.token) saveMemberToken(state.root, msg.token);
+      setTeamAuth({ ...(state.teamAuth||{}), me: msg.me || null });
+      if (msg.me) showTeamHint(`Bergabung sebagai ${msg.me.name}.`, "ok");
+      post({ type: "getCollab" });
       break;
     case "agentMessage": {
       const s = state.sessions.find(x => x.id === msg.sessionId);
@@ -4433,6 +4517,23 @@ els.teamNoteSend.onclick = () => {
 };
 els.teamNoteInput.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); els.teamNoteSend.click(); }
+});
+$("teamCreateInvite")?.addEventListener("click", () => {
+  const inviteName = $("teamInviteName")?.value.trim() || "Member";
+  const name = (state.teamAuth?.me?.name) || $("teamJoinName")?.value.trim() || "Owner";
+  post({ type: "createInvite", inviteName, name });
+});
+$("teamCopyInvite")?.addEventListener("click", async () => {
+  const token = $("teamInviteToken")?.value.trim();
+  if (!token) return;
+  try { await navigator.clipboard.writeText(token); showTeamHint("Invite token disalin.", "ok"); }
+  catch { $("teamInviteToken")?.select(); document.execCommand("copy"); showTeamHint("Invite token disalin.", "ok"); }
+});
+$("teamJoinBtn")?.addEventListener("click", () => {
+  const token = $("teamJoinToken")?.value.trim();
+  const name = $("teamJoinName")?.value.trim() || "Member";
+  if (!token) { showTeamHint("Invite token wajib diisi.", "error"); return; }
+  post({ type: "acceptInvite", token, name });
 });
 function sendTeamMessage(broadcast) {
   if (!state.activeId) { showTeamHint("Select a session before messaging another agent.", "error"); return; }

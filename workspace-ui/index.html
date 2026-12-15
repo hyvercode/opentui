@@ -188,6 +188,25 @@
         <div id="teamHint" class="git-hint hidden" role="status"></div>
         <div class="team-scroll">
           <section class="team-section">
+            <div class="team-section-head"><span>Collaboration</span><span id="teamMemberCount" class="team-count"></span></div>
+            <div id="teamAuthStatus" class="muted small" style="padding:0 0 8px 0"></div>
+            <div id="teamInviteOwner" class="team-note-form hidden" style="margin-bottom:8px">
+              <input id="teamInviteName" type="text" maxlength="60" placeholder="Nama member untuk undangan" aria-label="Invite member name">
+              <div class="team-msg-actions">
+                <button id="teamCreateInvite" class="btn btn-accent" type="button">Buat Invite</button>
+                <button id="teamCopyInvite" class="btn" type="button" disabled>Copy Token</button>
+              </div>
+              <input id="teamInviteToken" type="text" readonly placeholder="Token invite akan muncul di sini" aria-label="Invite token">
+            </div>
+            <div id="teamJoinBox" class="team-note-form hidden" style="margin-bottom:8px">
+              <input id="teamJoinName" type="text" maxlength="60" placeholder="Nama kamu" aria-label="Your name">
+              <input id="teamJoinToken" type="text" placeholder="Tempel invite token" aria-label="Invite token">
+              <button id="teamJoinBtn" class="btn btn-accent" type="button">Join Workspace</button>
+            </div>
+            <div id="teamMembers" class="team-roster" style="margin-bottom:8px"></div>
+            <div id="teamInvites" class="team-tasks"></div>
+          </section>
+          <section class="team-section">
             <div class="team-section-head"><span>Team</span><span id="teamAgentCount" class="team-count"></span></div>
             <div id="teamRoster" class="team-roster"></div>
           </section>
