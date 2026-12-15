@@ -73,6 +73,15 @@ const state = {
     gen: 0,
     catalogTree: {},        // connectionId -> { catalog -> { open, pending, objects, error } }
     queryCatalog: {},       // connectionId -> catalog the next query should target
+    composio: {             // managed-tools bridge (machine-local key, host-held)
+      known: false,         // status fetched at least once
+      requested: false,     // status request in flight
+      configured: false,    // host holds a Composio API key
+      testing: false,       // key validation in flight
+      listing: false,       // tools browse in flight
+      tools: [],            // last browsed tool summaries
+      query: "",            // last browse query (persisted in the input)
+    },
   },
 };
 
@@ -128,6 +137,8 @@ const els = {
   dbPanel: $("dbPanel"), dbConnections: $("dbConnections"), dbSchema: $("dbSchema"),
   dbSchemaWrap: $("dbSchemaWrap"), dbSchemaName: $("dbSchemaName"), dbHint: $("dbHint"),
   dbCatalogTitle: $("dbCatalogTitle"),
+  integrationsPanel: $("integrationsPanel"), integrationsBody: $("integrationsBody"),
+  cxHint: $("cxHint"),
   dbWorkbench: $("dbWorkbench"), dbQueryInput: $("dbQueryInput"), dbQueryStatus: $("dbQueryStatus"),
   dbQueryResize: $("dbQueryResize"),
   dbResultArea: $("dbResultArea"), dbWorkLabel: $("dbWorkLabel"), dbWorkReadonly: $("dbWorkReadonly"),
@@ -625,8 +636,8 @@ function renderOffice() {
     desk.setAttribute("aria-label", `${s.title || "Untitled"}, ${activity.label}`);
     desk.innerHTML =
       `<span class="od-screen" aria-hidden="true"><span class="od-code"></span></span>` +
-      `<span class="od-avatar${s.config?.avatar ? " emoji" : ""}" style="--hue:${agentHue(s)}">${esc(avatar)}` +
-        (activity.working ? '<span class="od-pulse"></span>' : "") + `</span>` +
+      avatarMarkup(avatar, agentHue(s), "") +
+      (activity.working ? '<span class="od-pulse" aria-hidden="true"></span>' : "") +
       `<span class="od-name">${esc(s.title || "Untitled")}</span>` +
       `<span class="od-status${activity.working ? " live" : ""}"><span class="od-dot"></span>${esc(activity.label)}</span>` +
       (activity.working ? '<span class="od-typing" aria-hidden="true"><i></i><i></i><i></i></span>' : "");
@@ -1604,30 +1615,35 @@ function updateView() {
   const searchView = state.view === "search";
   const dbView = state.view === "db";
   const teamView = state.view === "team";
-  const explorerView = !gitView && !officeView && !searchView && !dbView && !teamView;
+  const integrationsView = state.view === "integrations";
+  const explorerView = !gitView && !officeView && !searchView && !dbView && !teamView && !integrationsView;
   const collapsed = els.sidebar.classList.contains("collapsed");
   els.sideTitle.textContent = searchView ? "Search"
     : officeView ? "Virtual Office" : gitView ? "Source Control"
-      : dbView ? "Databases" : teamView ? "Team" : "Explorer";
+      : dbView ? "Databases" : teamView ? "Team"
+      : integrationsView ? "Integrations" : "Explorer";
   els.explorerPanel.classList.toggle("hidden", !explorerView);
   els.searchPanel.classList.toggle("hidden", !searchView);
   els.gitPanel.classList.toggle("hidden", !gitView);
   els.dbPanel.classList.toggle("hidden", !dbView);
   els.teamPanel.classList.toggle("hidden", !teamView);
   els.officePanel.classList.toggle("hidden", !officeView);
+  els.integrationsPanel.classList.toggle("hidden", !integrationsView);
   els.sideFoot.classList.toggle("hidden", !explorerView);
   $("collapseTree").classList.toggle("hidden", !explorerView);
-  $("refreshTree").classList.toggle("hidden", officeView || dbView || teamView);
+  $("refreshTree").classList.toggle("hidden", officeView || dbView || teamView || integrationsView);
   $("abExplorer").classList.toggle("active", explorerView && !collapsed);
   $("abSearch").classList.toggle("active", searchView && !collapsed);
   $("abGit").classList.toggle("active", gitView && !collapsed);
   $("abDb").classList.toggle("active", dbView && !collapsed);
   $("abTeam").classList.toggle("active", teamView && !collapsed);
   $("abOffice").classList.toggle("active", officeView && !collapsed);
+  $("abIntegrations").classList.toggle("active", integrationsView && !collapsed);
   if (gitView) renderGit();
   if (dbView) renderDb();
   if (teamView) renderTeam();
   if (officeView) renderOffice();
+  if (integrationsView) renderIntegrations();
 }
 
 function setView(view, { toggle = false } = {}) {
@@ -2243,6 +2259,9 @@ function errorBoxHtml(m) {
     ? `<button class="resume-btn" data-mid="${esc(m.id)}" title="Continue from where it stopped">↻ Continue</button>` : "";
   return `<div class="error-box${m.interrupted ? " resume-row" : ""}"><span>${esc(m.error)}</span>${resume}</div>`;
 }
+function warningBoxHtml(m) {
+  return `<div class="warn-box"><span>${esc(m.warning)}</span></div>`;
+}
 function refsHtml(refs) {
   if (!Array.isArray(refs) || !refs.length) return "";
   return `<div class="msg-refs">` + refs.filter(r =>
@@ -2282,7 +2301,7 @@ function buildMessage(m) {
     `</span></div>` +
     `<div class="msg-body">${refsHtml(m.refs)}<span class="msg-text">${inline(m.text || "")}${state.streaming.has(m.id) ? '<span class="cursor"></span>' : ""}</span></div>` +
     stepsHtml(m, groupOpen) + (m.diffs || []).map(diffHtml).join("") +
-    (m.error ? errorBoxHtml(m) : "");
+    (m.error ? errorBoxHtml(m) : "") + (m.warning ? warningBoxHtml(m) : "");
   const copyBtn = div.querySelector(".msg-copy");
   if (copyBtn) copyBtn.onclick = () => {
     copyText(m.text || "");
@@ -2444,6 +2463,12 @@ function showDbHint(text, kind = "info") {
   els.dbHint.className = "git-hint" + (kind === "error" ? " error" : kind === "ok" ? " ok" : "");
   els.dbHint.classList.toggle("hidden", !text);
 }
+function showCxHint(text, kind = "info") {
+  if (!els.cxHint) return;
+  els.cxHint.textContent = text || "";
+  els.cxHint.className = "git-hint" + (kind === "error" ? " error" : kind === "ok" ? " ok" : "");
+  els.cxHint.classList.toggle("hidden", !text);
+}
 function showDbModalHint(text, kind = "info") {
   const hint = $("dbModalHint");
   if (!hint) return;
@@ -2452,13 +2477,138 @@ function showDbModalHint(text, kind = "info") {
   hint.classList.toggle("hidden", !text);
 }
 
+/** Composio managed-tools card at the top of the Database view. */
+function composioCard() {
+  const cx = state.db.composio;
+  const card = document.createElement("div");
+  card.className = "cx-card";
+  const head = document.createElement("div");
+  head.className = "cx-head";
+  const title = document.createElement("span");
+  title.className = "cx-title";
+  title.textContent = "Composio";
+  const pill = document.createElement("span");
+  pill.className = "cx-pill" + (cx.configured ? " on" : "");
+  pill.textContent = !cx.known ? "Checking…" : cx.configured ? "Connected" : "Not configured";
+  head.append(title, pill);
+  card.appendChild(head);
+  const hint = document.createElement("div");
+  hint.className = "cx-sub";
+  hint.textContent = "Managed integration tools for agents (Gmail, GitHub, Slack, …). The API key stays on this machine.";
+  card.appendChild(hint);
+
+  if (!cx.known) {
+    if (!cx.requested) { cx.requested = true; post({ type: "composioStatus" }); }
+    return card;
+  }
+  if (!cx.configured) {
+    const row = document.createElement("div");
+    row.className = "cx-row";
+    const input = document.createElement("input");
+    input.type = "password";
+    input.id = "cxKey";
+    input.className = "cx-input";
+    input.placeholder = "Composio API key (ak_…)";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "btn btn-accent";
+    save.textContent = "Save key";
+    const doSave = () => {
+      const key = input.value.trim();
+      if (!key) { showCxHint("Paste a Composio API key first.", "error"); return; }
+      input.value = "";
+      post({ type: "composioSetKey", apiKey: key });
+    };
+    save.onclick = doSave;
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doSave(); } });
+    row.append(input, save);
+    card.appendChild(row);
+    return card;
+  }
+  const row = document.createElement("div");
+  row.className = "cx-row";
+  const test = document.createElement("button");
+  test.type = "button";
+  test.className = "btn";
+  test.textContent = cx.testing ? "Testing…" : "Test";
+  test.disabled = cx.testing;
+  test.onclick = () => { cx.testing = true; renderIntegrations(); post({ type: "composioTestKey" }); };
+  const clear = document.createElement("button");
+  clear.type = "button";
+  clear.className = "btn";
+  clear.textContent = "Remove key";
+  clear.onclick = () => {
+    if (!window.confirm("Remove the stored Composio API key? Agents will lose tool access.")) return;
+    post({ type: "composioClearKey" });
+  };
+  row.append(test, clear);
+  card.appendChild(row);
+
+  const browse = document.createElement("div");
+  browse.className = "cx-row";
+  const search = document.createElement("input");
+  search.type = "text";
+  search.id = "cxSearch";
+  search.className = "cx-input";
+  search.placeholder = "Browse tools — name, app or keyword";
+  search.value = cx.query || "";
+  search.spellcheck = false;
+  const go = document.createElement("button");
+  go.type = "button";
+  go.className = "btn";
+  go.textContent = cx.listing ? "…" : "Browse";
+  go.disabled = cx.listing;
+  const doBrowse = () => {
+    cx.query = search.value.trim();
+    cx.listing = true;
+    renderIntegrations();
+    post({ type: "composioTools", search: cx.query || undefined, limit: 25 });
+  };
+  go.onclick = doBrowse;
+  search.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doBrowse(); } });
+  browse.append(search, go);
+  card.appendChild(browse);
+
+  if (cx.tools.length) {
+    const list = document.createElement("div");
+    list.className = "cx-tools";
+    for (const t of cx.tools.slice(0, 25)) {
+      const item = document.createElement("div");
+      item.className = "cx-tool";
+      const slug = document.createElement("span");
+      slug.className = "cx-slug";
+      slug.textContent = t.slug;
+      const meta = document.createElement("span");
+      meta.className = "cx-meta";
+      meta.textContent = [t.app, t.description].filter(Boolean).join(" — ").slice(0, 140);
+      item.append(slug, meta);
+      list.appendChild(item);
+    }
+    card.appendChild(list);
+  }
+  return card;
+}
+
+/** Renders the dedicated Integrations view (currently: the Composio card). */
+function renderIntegrations() {
+  const box = els.integrationsBody;
+  if (!box) return;
+  box.innerHTML = "";
+  box.appendChild(composioCard());
+}
+
 function renderDbConnections() {
   const box = els.dbConnections;
   if (!box) return;
   box.innerHTML = "";
   if (!state.db.connections.length) {
-    box.innerHTML = '<div class="db-empty-stack"><span class="db-empty-ico">' + DB_UI.emptyDb + "</span>"
-      + "<span>No database connections yet.<br>Add PostgreSQL, MySQL/MariaDB, SQL Server, MongoDB or SQLite.</span></div>";
+    const empty = document.createElement("div");
+    empty.className = "db-empty-stack";
+    empty.innerHTML = '<span class="db-empty-ico">' + DB_UI.emptyDb + "</span>"
+      + "<span>No database connections yet.<br>Add PostgreSQL, MySQL/MariaDB, SQL Server, MongoDB or SQLite.</span>";
+    box.appendChild(empty);
     return;
   }
   for (const c of state.db.connections) {
@@ -3084,20 +3234,40 @@ function renderAgentConfigHint(agent) {
     hint.className = "muted small";
   }
 }
+function currentConfigModelValue(agentId) {
+  const agent = agentInfo(agentId);
+  const hasModels = !!agent?.models?.some(v => v);
+  const custom = $("cfgModelCustom");
+  if (!hasModels && custom && !custom.classList.contains("hidden")) return custom.value.trim();
+  return $("cfgModel").value || "";
+}
+
+function renderModelConfigHint(agent, note) {
+  const hint = $("cfgModelHint");
+  if (!hint) return;
+  const parts = [];
+  const count = (agent?.models || []).filter(Boolean).length;
+  if (count) parts.push(`${count} model(s) tersedia`);
+  else parts.push("Belum ada model terdeteksi; bisa refresh atau tambah manual.");
+  if (note) parts.push(note);
+  hint.textContent = parts.join(" · ");
+}
+
 function applyAgentToConfig(agentId, model, preset) {
   const agent = agentInfo(agentId);
-  const models = agent?.models?.length ? agent.models : [""];
+  const modelList = (agent?.models || []).filter(Boolean);
   const presets = agent?.presets?.length ? agent.presets : [""];
-  const hasModels = models.some(v => v);
-  $("cfgModel").innerHTML = models.map(option).join("");
-  $("cfgModel").value = models.includes(model) ? model : "";
+  const hasModels = modelList.length > 0;
+  const keepCustom = !hasModels ? (model || "") : "";
+  $("cfgModel").innerHTML = (hasModels ? ["", ...modelList] : [""]).map(option).join("");
+  $("cfgModel").value = hasModels && modelList.includes(model) ? model : "";
   $("cfgModel").disabled = agent?.capabilities?.modelFlag === false;
   $("cfgModel").classList.toggle("hidden", !hasModels);
   const custom = $("cfgModelCustom");
   if (custom) {
     custom.classList.toggle("hidden", hasModels);
     custom.disabled = agent?.capabilities?.modelFlag === false;
-    custom.value = hasModels ? "" : (model || "");
+    custom.value = keepCustom;
   }
   $("cfgPreset").innerHTML = presets.map(option).join("");
   $("cfgPreset").value = presets.includes(preset) ? preset : "";
@@ -3105,6 +3275,7 @@ function applyAgentToConfig(agentId, model, preset) {
   $("cfgPreset").disabled = !showPreset;
   $("cfgPresetField")?.classList.toggle("hidden", !showPreset);
   renderAgentConfigHint(agent);
+  renderModelConfigHint(agent);
 }
 
 /* ── Host → UI ───────────────────────────────────────────── */
@@ -3146,9 +3317,30 @@ function handleHostMessage(msg) {
       if (!$("configModal").classList.contains("hidden")) {
         const s = active();
         const selected = populateAgentConfigSelect($("cfgAgent").value || s?.agent || state.defaultAgent);
-        applyAgentToConfig(selected, $("cfgModel").value || s?.model, $("cfgPreset").value || s?.preset);
+        const keepModel = currentConfigModelValue(selected) || s?.model || "";
+        applyAgentToConfig(selected, keepModel, $("cfgPreset").value || s?.preset);
       }
       break;
+    case "agentModels": {
+      if (msg.agent && Array.isArray(msg.models)) {
+        const a = agentInfo(msg.agent);
+        if (a) a.models = msg.models;
+        else state.agents.push({ id: msg.agent, label: msg.agent, models: msg.models, presets: [], capabilities: {}, installHint: "" });
+      }
+      if (!$("configModal").classList.contains("hidden")) {
+        const selected = populateAgentConfigSelect($("cfgAgent").value || msg.agent || state.defaultAgent);
+        if (selected === msg.agent) {
+          const manual = $("cfgModelManual");
+          const added = manual && manual.value.trim() && (msg.manualModels || []).includes(manual.value.trim());
+          if (added) manual.value = "";
+          const keep = currentConfigModelValue(selected) || (added ? msg.manualModels[msg.manualModels.length - 1] : "");
+          applyAgentToConfig(selected, keep, $("cfgPreset").value || "");
+          renderModelConfigHint(agentInfo(selected), msg.models?.length ? "Model diperbarui." : "Agent tidak mengembalikan daftar model.");
+        }
+      }
+      syncComposerAgent();
+      break;
+    }
     case "sessionConfigured": {
       const s = state.sessions.find(x => x.id === msg.sessionId);
       if (s) {
@@ -3473,6 +3665,35 @@ function handleHostMessage(msg) {
       }
       break;
     }
+    case "composioStatus": {
+      const cx = state.db.composio;
+      cx.known = true; cx.requested = false;
+      cx.configured = msg.configured === true;
+      if (!cx.configured) { cx.tools = []; cx.testing = false; cx.listing = false; }
+      renderIntegrations();
+      break;
+    }
+    case "composioTestResult": {
+      state.db.composio.testing = false;
+      if (msg.ok) showCxHint(msg.message || "Connected to Composio.", "ok");
+      else showCxHint(msg.message || "Composio connection failed.", "error");
+      renderIntegrations();
+      break;
+    }
+    case "composioTools": {
+      const cx = state.db.composio;
+      cx.listing = false;
+      cx.tools = Array.isArray(msg.tools) ? msg.tools : [];
+      renderIntegrations();
+      break;
+    }
+    case "composioError": {
+      state.db.composio.testing = false;
+      state.db.composio.listing = false;
+      showCxHint(msg.message || "Composio error.", "error");
+      renderIntegrations();
+      break;
+    }
     case "sessionCreated":
       if (!state.sessions.find(s => s.id === msg.session.id)) state.sessions.unshift(msg.session);
       if (!isSessionWindow) state.activeId = msg.session.id;
@@ -3556,6 +3777,18 @@ function handleHostMessage(msg) {
       renderTabs(); renderComposer(); renderOffice(); renderTeam();
       break;
     }
+    case "conflictWarning": {
+      const s = state.sessions.find(x => x.id === msg.sessionId);
+      const m = (s?.messages || []).find(x => x.id === msg.messageId);
+      if (m) {
+        m.warning = msg.message;
+        if (msg.sessionId === state.activeId) updateMessage(m);
+      } else {
+        flashError(msg.message);
+      }
+      renderTabs(); renderComposer(); renderOffice(); renderTeam();
+      break;
+    }
   }
 }
 
@@ -3572,6 +3805,17 @@ function flashError(message) {
 let cfgDraft = null;
 const AVATAR_EMOJIS = ["🤖", "🦊", "🐙", "🦉", "🐝", "🐼", "🦄", "🚀", "🧠", "⚡", "🎨", "📚", "🔧", "🌿"];
 let cfgAvatar = "";
+
+function isImageAvatar(v) {
+  return typeof v === "string" && v.startsWith("data:image/");
+}
+function avatarMarkup(value, hue, sizeClass) {
+  const v = String(value || "");
+  if (isImageAvatar(v)) {
+    return `<span class="od-avatar avatar-img ${sizeClass||""}" style="--hue:${hue}"><img src="${esc(v)}" alt="avatar"></span>`;
+  }
+  return `<span class="od-avatar${v ? " emoji" : ""} ${sizeClass||""}" style="--hue:${hue}">${esc(v)}</span>`;
+}
 function openConfig() {
   const s = active();
   if (!s) return;
@@ -3583,6 +3827,7 @@ function openConfig() {
   $("cfgInstructions").value = s.config.instructions || "";
   const agentId = populateAgentConfigSelect(s.agent || state.defaultAgent);
   applyAgentToConfig(agentId, s.model || "", s.preset || "");
+  $("cfgAvatarFree").value = isImageAvatar(cfgAvatar) ? "" : (cfgAvatar || "");
   renderSkillChips();
   renderAvatarGrid();
   $("configModal").classList.remove("hidden");
@@ -3601,13 +3846,24 @@ function renderSkillChips() {
 }
 function renderAvatarGrid() {
   $("cfgAvatarGrid").innerHTML = AVATAR_EMOJIS.map(e =>
-    `<button type="button" class="avatar-chip${cfgAvatar === e ? " on" : ""}" data-avatar="${esc(e)}" aria-label="Avatar ${esc(e)}">${esc(e)}</button>`).join("");
+    `<button type="button" class="avatar-chip${cfgAvatar === e ? " on" : ""}" data-avatar="${esc(e)}" aria-label="Avatar ${esc(e)}">${esc(e)}</button>`).join("") +
+    (isImageAvatar(cfgAvatar) ? `<button type="button" class="avatar-chip on" data-avatar="__image__" aria-label="Uploaded avatar"><img src="${esc(cfgAvatar)}" alt="avatar" style="width:100%;height:100%;object-fit:cover;border-radius:6px"></button>` : "");
   $("cfgAvatarGrid").querySelectorAll(".avatar-chip").forEach(b => b.onclick = () => {
     const e = b.dataset.avatar;
+    if (e === "__image__") return;
     cfgAvatar = cfgAvatar === e ? "" : e;
     $("cfgAvatarFree").value = "";
     renderAvatarGrid();
+    renderAvatarPreview();
   });
+  renderAvatarPreview();
+}
+function renderAvatarPreview() {
+  const p = $("cfgAvatarPreview");
+  if (!p) return;
+  if (isImageAvatar(cfgAvatar)) p.textContent = "Avatar: gambar upload (tersimpan di config session).";
+  else if (cfgAvatar) p.textContent = `Avatar: ${cfgAvatar}`;
+  else p.textContent = "Avatar: default inisial agent.";
 }
 function populateAgentConfigSelect(selectedId) {
   const sel = $("cfgAgent");
@@ -4020,18 +4276,70 @@ els.preset?.addEventListener("change", () => {
 $("cfgSave").onclick = () => {
   const s = active();
   if (!s) return closeConfig();
+  const agentId = $("cfgAgent")?.value;
   post({ type: "configureSession", sessionId: s.id,
-    agent: $("cfgAgent")?.value,
+    agent: agentId,
     preset: $("cfgPreset") ? $("cfgPreset").value : "",
     config: {
       persona: $("cfgPersona").value.trim(), instructions: $("cfgInstructions").value.trim(), skills: [...cfgDraft],
       avatar: cfgAvatar || $("cfgAvatarFree").value.trim(),
     },
-    model: $("cfgModelCustom") && !$("cfgModelCustom").classList.contains("hidden") ? $("cfgModelCustom").value.trim() : $("cfgModel").value });
+    model: currentConfigModelValue(agentId) });
 };
+$("cfgAgent")?.addEventListener("change", () => {
+  const agentId = $("cfgAgent").value;
+  applyAgentToConfig(agentId, "", "");
+  renderModelConfigHint(agentInfo(agentId), "Memuat model dari agent…");
+  post({ type: "refreshAgentModels", agent: agentId });
+});
+$("cfgRefreshModels")?.addEventListener("click", (e) => {
+  e.preventDefault();
+  const agentId = $("cfgAgent")?.value || state.defaultAgent;
+  renderModelConfigHint(agentInfo(agentId), "Memuat model dari agent…");
+  post({ type: "refreshAgentModels", agent: agentId });
+});
+$("cfgAddModel")?.addEventListener("click", (e) => {
+  e.preventDefault();
+  const agentId = $("cfgAgent")?.value || state.defaultAgent;
+  const model = $("cfgModelManual")?.value.trim();
+  if (!model) { $("cfgModelManual")?.focus(); return; }
+  post({ type: "addManualModel", agent: agentId, model });
+});
+$("cfgModelManual")?.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  $("cfgAddModel")?.click();
+});
 $("configModal").addEventListener("click", (e) => { if (e.target === $("configModal")) closeConfig(); });
 $("cfgAvatarFree").addEventListener("input", () => {
-  cfgAvatar = $("cfgAvatarFree").value.trim();
+  const v = $("cfgAvatarFree").value.trim();
+  if (v) cfgAvatar = v;
+  else if (!isImageAvatar(cfgAvatar)) cfgAvatar = "";
+  renderAvatarGrid();
+});
+$("cfgAvatarUploadBtn")?.addEventListener("click", (e) => { e.preventDefault(); $("cfgAvatarUpload")?.click(); });
+$("cfgAvatarUpload")?.addEventListener("change", () => {
+  const file = $("cfgAvatarUpload").files?.[0];
+  if (!file) return;
+  if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) { flashError("Avatar harus gambar PNG/JPG/WEBP/GIF."); return; }
+  if (file.size > 256 * 1024) { flashError("Avatar image max 256KB."); $("cfgAvatarUpload").value = ""; return; }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const data = String(reader.result || "");
+    if (!data.startsWith("data:image/")) { flashError("Gagal membaca gambar avatar."); return; }
+    cfgAvatar = data;
+    $("cfgAvatarFree").value = "";
+    renderAvatarGrid();
+    $("cfgAvatarUpload").value = "";
+  };
+  reader.onerror = () => { flashError("Gagal membaca file avatar."); };
+  reader.readAsDataURL(file);
+});
+$("cfgAvatarClear")?.addEventListener("click", (e) => {
+  e.preventDefault();
+  cfgAvatar = "";
+  if ($("cfgAvatarFree")) $("cfgAvatarFree").value = "";
+  if ($("cfgAvatarUpload")) $("cfgAvatarUpload").value = "";
   renderAvatarGrid();
 });
 $("cfgSkillFree").addEventListener("keydown", (e) => {
@@ -4101,6 +4409,7 @@ $("abOffice").onclick = () => setView("office", { toggle: true });
 $("abTeam").onclick = () => setView("team", { toggle: true });
 $("abGit").onclick = () => setView("git", { toggle: true });
 $("abDb").onclick = () => setView("db", { toggle: true });
+$("abIntegrations").onclick = () => setView("integrations", { toggle: true });
 $("abSettings").onclick = () => openConfig();
 
 /* Team board wiring */
@@ -4152,6 +4461,7 @@ $("closeChat").onclick = () => toggleChatPanel(true);
 $("dbAddBtn").onclick = () => openDbModal();
 $("dbRefreshBtn").onclick = () => {
   post({ type: "dbList" });
+  post({ type: "composioStatus" });
   const c = activeDbConn();
   if (c && c.connected) post({ type: "dbSchema", id: c.id });
 };

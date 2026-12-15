@@ -636,8 +636,7 @@ function renderOffice() {
     desk.setAttribute("aria-label", `${s.title || "Untitled"}, ${activity.label}`);
     desk.innerHTML =
       `<span class="od-screen" aria-hidden="true"><span class="od-code"></span></span>` +
-      `<span class="od-avatar${s.config?.avatar ? " emoji" : ""}" style="--hue:${agentHue(s)}">${esc(avatar)}` +
-        (activity.working ? '<span class="od-pulse"></span>' : "") + `</span>` +
+      avatarMarkup(avatar, agentHue(s), "", activity.working ? '<span class="od-pulse" aria-hidden="true"></span>' : "") +
       `<span class="od-name">${esc(s.title || "Untitled")}</span>` +
       `<span class="od-status${activity.working ? " live" : ""}"><span class="od-dot"></span>${esc(activity.label)}</span>` +
       (activity.working ? '<span class="od-typing" aria-hidden="true"><i></i><i></i><i></i></span>' : "");
@@ -733,9 +732,13 @@ function renderTeam() {
     const self = a.sessionId === state.activeId;
     const live = a.status === "working";
     const avatar = a.avatar || agentInitials({ title: a.title, config: { persona: a.persona } });
+    const hue = agentHue({ id: a.sessionId, title: a.title });
+    const av = isImageAvatar(avatar)
+      ? `<span class="ta-avatar avatar-img" style="--hue:${hue}"><img src="${esc(avatar)}" alt="avatar"></span>`
+      : `<span class="ta-avatar${a.avatar ? " emoji" : ""}" style="--hue:${hue}">${esc(avatar)}</span>`;
     return `<button type="button" class="team-agent${self ? " active" : ""}" data-session="${esc(a.sessionId)}"
         title="${esc(a.title)} — ${live ? "working" : "idle"}">
-      <span class="ta-avatar${a.avatar ? " emoji" : ""}" style="--hue:${agentHue({ id: a.sessionId, title: a.title })}">${esc(avatar)}</span>
+      ${av}
       <span class="ta-main">
         <span class="ta-name">${esc(a.title || "Untitled")}${self ? ' <em>you</em>' : ""}</span>
         <span class="ta-status${live ? " live" : ""}"><span class="team-dot${live ? " working" : ""}"></span>${live ? "working" : "idle"}${a.persona ? ` · ${esc(a.persona)}` : ""}${a.agentLabel || a.agent ? ` · ${esc(a.agentLabel || a.agent)}` : ""}</span>
@@ -3805,6 +3808,17 @@ function flashError(message) {
 let cfgDraft = null;
 const AVATAR_EMOJIS = ["🤖", "🦊", "🐙", "🦉", "🐝", "🐼", "🦄", "🚀", "🧠", "⚡", "🎨", "📚", "🔧", "🌿"];
 let cfgAvatar = "";
+
+function isImageAvatar(v) {
+  return typeof v === "string" && v.startsWith("data:image/");
+}
+function avatarMarkup(value, hue, sizeClass, extraHtml = "") {
+  const v = String(value || "");
+  if (isImageAvatar(v)) {
+    return `<span class="od-avatar avatar-img ${sizeClass||""}" style="--hue:${hue}"><img src="${esc(v)}" alt="avatar">${extraHtml}</span>`;
+  }
+  return `<span class="od-avatar${v ? " emoji" : ""} ${sizeClass||""}" style="--hue:${hue}">${esc(v)}${extraHtml}</span>`;
+}
 function openConfig() {
   const s = active();
   if (!s) return;
@@ -3816,6 +3830,7 @@ function openConfig() {
   $("cfgInstructions").value = s.config.instructions || "";
   const agentId = populateAgentConfigSelect(s.agent || state.defaultAgent);
   applyAgentToConfig(agentId, s.model || "", s.preset || "");
+  $("cfgAvatarFree").value = isImageAvatar(cfgAvatar) ? "" : (cfgAvatar || "");
   renderSkillChips();
   renderAvatarGrid();
   $("configModal").classList.remove("hidden");
@@ -3834,13 +3849,24 @@ function renderSkillChips() {
 }
 function renderAvatarGrid() {
   $("cfgAvatarGrid").innerHTML = AVATAR_EMOJIS.map(e =>
-    `<button type="button" class="avatar-chip${cfgAvatar === e ? " on" : ""}" data-avatar="${esc(e)}" aria-label="Avatar ${esc(e)}">${esc(e)}</button>`).join("");
+    `<button type="button" class="avatar-chip${cfgAvatar === e ? " on" : ""}" data-avatar="${esc(e)}" aria-label="Avatar ${esc(e)}">${esc(e)}</button>`).join("") +
+    (isImageAvatar(cfgAvatar) ? `<button type="button" class="avatar-chip on" data-avatar="__image__" aria-label="Uploaded avatar"><img src="${esc(cfgAvatar)}" alt="avatar" style="width:100%;height:100%;object-fit:cover;border-radius:6px"></button>` : "");
   $("cfgAvatarGrid").querySelectorAll(".avatar-chip").forEach(b => b.onclick = () => {
     const e = b.dataset.avatar;
+    if (e === "__image__") return;
     cfgAvatar = cfgAvatar === e ? "" : e;
     $("cfgAvatarFree").value = "";
     renderAvatarGrid();
+    renderAvatarPreview();
   });
+  renderAvatarPreview();
+}
+function renderAvatarPreview() {
+  const p = $("cfgAvatarPreview");
+  if (!p) return;
+  if (isImageAvatar(cfgAvatar)) p.textContent = "Avatar: gambar upload (tersimpan di config session).";
+  else if (cfgAvatar) p.textContent = `Avatar: ${cfgAvatar}`;
+  else p.textContent = "Avatar: default inisial agent.";
 }
 function populateAgentConfigSelect(selectedId) {
   const sel = $("cfgAgent");
@@ -3851,7 +3877,7 @@ function populateAgentConfigSelect(selectedId) {
   sel.value = agents.some(a => a.id === wanted) ? wanted : (agents[0]?.id || wanted);
   return sel.value || wanted;
 }
-function closeConfig() { $("configModal").classList.add("hidden"); cfgDraft = null; cfgAvatar = ""; }
+function closeConfig() { $("configModal").classList.add("hidden"); cfgDraft = null; cfgAvatar = ""; const up=$("cfgAvatarUpload"); if(up) up.value=""; }
 
 /* ── Inline rename ───────────────────────────────────────── */
 function renameSession(s) {
@@ -4289,7 +4315,34 @@ $("cfgModelManual")?.addEventListener("keydown", (e) => {
 });
 $("configModal").addEventListener("click", (e) => { if (e.target === $("configModal")) closeConfig(); });
 $("cfgAvatarFree").addEventListener("input", () => {
-  cfgAvatar = $("cfgAvatarFree").value.trim();
+  const v = $("cfgAvatarFree").value.trim();
+  if (v) cfgAvatar = v;
+  else if (!isImageAvatar(cfgAvatar)) cfgAvatar = "";
+  renderAvatarGrid();
+});
+$("cfgAvatarUploadBtn")?.addEventListener("click", (e) => { e.preventDefault(); $("cfgAvatarUpload")?.click(); });
+$("cfgAvatarUpload")?.addEventListener("change", () => {
+  const file = $("cfgAvatarUpload").files?.[0];
+  if (!file) return;
+  if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) { flashError("Avatar harus gambar PNG/JPG/WEBP/GIF."); return; }
+  if (file.size > 256 * 1024) { flashError("Avatar image max 256KB."); $("cfgAvatarUpload").value = ""; return; }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const data = String(reader.result || "");
+    if (!data.startsWith("data:image/")) { flashError("Gagal membaca gambar avatar."); return; }
+    cfgAvatar = data;
+    $("cfgAvatarFree").value = "";
+    renderAvatarGrid();
+    $("cfgAvatarUpload").value = "";
+  };
+  reader.onerror = () => { flashError("Gagal membaca file avatar."); };
+  reader.readAsDataURL(file);
+});
+$("cfgAvatarClear")?.addEventListener("click", (e) => {
+  e.preventDefault();
+  cfgAvatar = "";
+  if ($("cfgAvatarFree")) $("cfgAvatarFree").value = "";
+  if ($("cfgAvatarUpload")) $("cfgAvatarUpload").value = "";
   renderAvatarGrid();
 });
 $("cfgSkillFree").addEventListener("keydown", (e) => {

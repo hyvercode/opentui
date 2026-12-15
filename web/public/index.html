@@ -63,6 +63,9 @@
         <button id="abDb" class="ab-item" title="Databases — connect, browse and query (Ctrl/Cmd+Shift+D)" aria-label="Databases">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="4.6" rx="6.8" ry="2.7"/><path d="M5.2 4.6v4.5c0 1.5 3.05 2.7 6.8 2.7s6.8-1.2 6.8-2.7V4.6"/><path d="M5.2 10.6v4.5c0 1.5 3.05 2.7 6.8 2.7s6.8-1.2 6.8-2.7v-4.5"/><path d="M5.2 16.6v2.8c0 1.5 3.05 2.7 6.8 2.7s6.8-1.2 6.8-2.7v-2.8"/></svg>
         </button>
+        <button id="abIntegrations" class="ab-item" title="Integrations — managed agent tools (Composio)" aria-label="Integrations">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5.5H3.5"/><path d="M15 3v5.5h5.5"/><path d="M9 21v-5.5H3.5"/><path d="M15 21v-5.5h5.5"/><rect x="8" y="8" width="8" height="8" rx="1.5"/></svg>
+        </button>
         <button id="abRun" class="ab-item" title="Open a project to run it" aria-label="Run project" aria-pressed="false" disabled>
           <svg id="runPlayIcon" viewBox="0 0 24 24" fill="currentColor"><path d="M8 4.8v14.4L20 12z"/></svg>
           <svg id="runStopIcon" class="hidden" viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
@@ -176,6 +179,10 @@
           <div id="dbCatalogTitle" class="db-catalog-title hidden">Databases</div>
           <div id="dbSchema" class="db-schema" role="tree" aria-label="Databases and tables"></div>
         </div>
+      </div>
+      <div id="integrationsPanel" class="side-panel integrations-panel hidden" aria-label="Integrations">
+        <div id="cxHint" class="git-hint hidden" role="status"></div>
+        <div id="integrationsBody" class="integrations-body"></div>
       </div>
       <div id="teamPanel" class="side-panel team-panel hidden" aria-label="Team board">
         <div id="teamHint" class="git-hint hidden" role="status"></div>
@@ -461,7 +468,13 @@
         </label>
         <label class="field"><span>Agent avatar <em>(Virtual Office desk)</em></span>
           <div id="cfgAvatarGrid" class="avatar-grid"></div>
-          <input id="cfgAvatarFree" placeholder="Paste any emoji, or leave blank for initials" maxlength="8">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <input id="cfgAvatarFree" placeholder="Paste emoji / initials, or upload image" maxlength="8" style="flex:1;min-width:180px">
+            <input id="cfgAvatarUpload" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden">
+            <button id="cfgAvatarUploadBtn" type="button" class="btn" style="padding:4px 8px;white-space:nowrap">Upload</button>
+            <button id="cfgAvatarClear" type="button" class="btn" style="padding:4px 8px;white-space:nowrap">Clear</button>
+          </div>
+          <div id="cfgAvatarPreview" class="muted small" style="margin-top:6px"></div>
         </label>
         <label class="field"><span>Standing instructions</span>
           <textarea id="cfgInstructions" rows="4" placeholder="e.g. Always run the tests after editing src/…"></textarea>
@@ -471,8 +484,16 @@
           <div id="cfgAgentHint" class="muted small"></div>
         </label>
         <label class="field"><span>Model</span>
-          <select id="cfgModel"></select>
-          <input id="cfgModelCustom" class="hidden" placeholder="Model name (override)">
+          <div style="display:flex;gap:6px;align-items:center">
+            <select id="cfgModel" style="flex:1;min-width:0"></select>
+            <button id="cfgRefreshModels" type="button" class="btn" title="Fetch models from agent" style="padding:4px 8px;white-space:nowrap">Refresh</button>
+          </div>
+          <input id="cfgModelCustom" class="hidden" placeholder="Model name (manual)">
+          <div style="display:flex;gap:6px;align-items:center;margin-top:6px">
+            <input id="cfgModelManual" placeholder="Add model manually (e.g. provider/model)" style="flex:1;min-width:0">
+            <button id="cfgAddModel" type="button" class="btn" style="padding:4px 8px;white-space:nowrap">Add</button>
+          </div>
+          <div id="cfgModelHint" class="muted small"></div>
         </label>
         <label class="field" id="cfgPresetField"><span>Preset</span>
           <select id="cfgPreset"></select>
