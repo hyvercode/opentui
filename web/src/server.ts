@@ -28,6 +28,7 @@ import { GitWorkspace, GitWorkspaceStatus } from "./git";
 import { captureGitBaseline, collectFallbackDiffs, DiffFallbackBaseline } from "./diffFallback";
 import { sessionStore, StoredSession, SessionConfig, PathRef } from "./sessionStore";
 import { loadRecentProjects, pushRecentProject, removeRecentProject, clearRecentProjects, loadLastAgent, saveLastAgent } from "./appCache";
+import { addManualModel, listManualModels, removeManualModel } from "./settingsStore";
 import { DatabaseManager, DB_TYPES, AgentDbConnection } from "./database";
 import { agentDbEnv, agentDbTokenFor, appendAgentDbAudit, formatAgentDbPrompt, verifyAgentDbToken } from "./agentDbBridge";
 import {
@@ -718,9 +719,44 @@ const agentStatus = new Map<string, AgentStatus>();
 const agentModels = new Map<string, string[]>();
 let agentProbe: Promise<void> | null = null;
 
+function mergeModels(...lists: Array<string[] | undefined | null>): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const list of lists) {
+    for (const item of list || []) {
+      const m = String(item || "").trim();
+      if (!m || seen.has(m)) continue;
+      seen.add(m);
+      out.push(m);
+      if (out.length >= 300) return out;
+    }
+  }
+  return out;
+}
+
 function modelsForAgent(a: AgentAdapter): string[] {
+  const manual = listManualModels(a.id);
   const probed = agentModels.get(a.id);
-  return probed?.length ? [...probed] : (a.staticModels ?? []);
+  return mergeModels(probed, a.staticModels ?? [], manual);
+}
+
+async function probeAgentModels(agentId: string): Promise<string[]> {
+  const adapter = getAdapter(agentId);
+  if (!adapter) return [];
+  const bin = sessionBin(agentId);
+  const result: AgentDetectResult = await adapter.detect(bin).catch(
+    (): AgentDetectResult => ({ available: false }),
+  );
+  agentStatus.set(agentId, {
+    available: result.available, version: result.version,
+    installHint: adapter.installHint, checkedAt: Date.now(),
+  });
+  let models: string[] = [];
+  if (result.available) {
+    models = await adapter.listModels(bin).catch((): string[] => []);
+    if (models.length) agentModels.set(agentId, models.slice(0, 200));
+  }
+  return modelsForAgent(adapter);
 }
 
 /** Compact adapter info advertised to the UI (`available` unknown until probed). */
@@ -741,18 +777,7 @@ function agentSummaries(): Array<{ id: string; label: string; available?: boolea
 function probeAgents(): Promise<void> {
   if (agentProbe) return agentProbe;
   agentProbe = Promise.all(listAdapters().map(async (a: AgentAdapter) => {
-    const bin = sessionBin(a.id);
-    const result: AgentDetectResult = await a.detect(bin).catch(
-      (): AgentDetectResult => ({ available: false }),
-    );
-    agentStatus.set(a.id, {
-      available: result.available, version: result.version,
-      installHint: a.installHint, checkedAt: Date.now(),
-    });
-    if (result.available) {
-      const models = await a.listModels(bin).catch((): string[] => []);
-      if (models.length) agentModels.set(a.id, models.slice(0, 200));
-    }
+    await probeAgentModels(a.id);
   })).then(() => {
     broadcast({ type: "agentsUpdated", agents: agentSummaries(), defaultAgent: defaultAgentId() });
   }).finally(() => { agentProbe = null; });
@@ -1119,7 +1144,12 @@ function onConnection(ws: WebSocket): void {
           // A model/preset from another agent must not leak into this one.
           let nextModel = String(m.model ?? s.model);
           if (!adapter.capabilities.modelFlag) nextModel = "";
-          else if (agentChanged && adapter.staticModels?.length && nextModel && !adapter.staticModels.includes(nextModel)) nextModel = "";
+          // Keep manual/custom model values; only clear when switching agents and the
+          // previous model is not known to the target agent (static/probed/manual).
+          else if (agentChanged && nextModel) {
+            const known = new Set(modelsForAgent(adapter));
+            if (known.size && !known.has(nextModel)) nextModel = "";
+          }
           let nextPreset = typeof m.preset === "string" ? String(m.preset) : (s.preset ?? "");
           if (!adapter.capabilities.presets) nextPreset = "";
           else if (adapter.staticPresets?.length && nextPreset && !adapter.staticPresets.includes(nextPreset)) nextPreset = "";
@@ -1129,9 +1159,44 @@ function onConnection(ws: WebSocket): void {
           remember();
           broadcast({ type: "sessionConfigured", sessionId: s.id, config: s.config,
             model: s.model, preset: s.preset, agent: s.agent });
-          if (agentChanged) void saveLastAgent(nextAgent);
+          if (agentChanged) {
+            void saveLastAgent(nextAgent);
+            // Auto-fetch models for the newly selected agent so the UI can populate.
+            void probeAgentModels(nextAgent).then(() => {
+              broadcast({ type: "agentsUpdated", agents: agentSummaries(), defaultAgent: defaultAgentId() });
+            });
+          }
           broadcastCollab();
         }
+        break;
+      }
+      case "refreshAgentModels": {
+        const agentId = typeof m.agent === "string" ? m.agent.trim() : defaultAgentId();
+        if (!isKnownAgent(agentId)) { send(ws, { type: "error", message: unknownAgentMessage(agentId) }); break; }
+        void probeAgentModels(agentId).then((models) => {
+          broadcast({ type: "agentsUpdated", agents: agentSummaries(), defaultAgent: defaultAgentId() });
+          send(ws, { type: "agentModels", agent: agentId, models, manualModels: listManualModels(agentId) });
+        });
+        break;
+      }
+      case "addManualModel": {
+        const agentId = typeof m.agent === "string" ? m.agent.trim() : "";
+        const model = typeof m.model === "string" ? m.model.trim() : "";
+        if (!isKnownAgent(agentId)) { send(ws, { type: "error", message: unknownAgentMessage(agentId) }); break; }
+        if (!model) { send(ws, { type: "error", message: "Model name is required." }); break; }
+        addManualModel(agentId, model);
+        send(ws, { type: "agentModels", agent: agentId, models: modelsForAgent(getAdapter(agentId)!), manualModels: listManualModels(agentId) });
+        broadcast({ type: "agentsUpdated", agents: agentSummaries(), defaultAgent: defaultAgentId() });
+        break;
+      }
+      case "removeManualModel": {
+        const agentId = typeof m.agent === "string" ? m.agent.trim() : "";
+        const model = typeof m.model === "string" ? m.model.trim() : "";
+        if (!isKnownAgent(agentId)) { send(ws, { type: "error", message: unknownAgentMessage(agentId) }); break; }
+        if (!model) { send(ws, { type: "error", message: "Model name is required." }); break; }
+        removeManualModel(agentId, model);
+        send(ws, { type: "agentModels", agent: agentId, models: modelsForAgent(getAdapter(agentId)!), manualModels: listManualModels(agentId) });
+        broadcast({ type: "agentsUpdated", agents: agentSummaries(), defaultAgent: defaultAgentId() });
         break;
       }
       case "resumeSession": {

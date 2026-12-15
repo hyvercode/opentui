@@ -468,7 +468,13 @@
         </label>
         <label class="field"><span>Agent avatar <em>(Virtual Office desk)</em></span>
           <div id="cfgAvatarGrid" class="avatar-grid"></div>
-          <input id="cfgAvatarFree" placeholder="Paste any emoji, or leave blank for initials" maxlength="8">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <input id="cfgAvatarFree" placeholder="Paste emoji / initials, or upload image" maxlength="8" style="flex:1;min-width:180px">
+            <input id="cfgAvatarUpload" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden">
+            <button id="cfgAvatarUploadBtn" type="button" class="btn" style="padding:4px 8px;white-space:nowrap">Upload</button>
+            <button id="cfgAvatarClear" type="button" class="btn" style="padding:4px 8px;white-space:nowrap">Clear</button>
+          </div>
+          <div id="cfgAvatarPreview" class="muted small" style="margin-top:6px"></div>
         </label>
         <label class="field"><span>Standing instructions</span>
           <textarea id="cfgInstructions" rows="4" placeholder="e.g. Always run the tests after editing src/…"></textarea>
@@ -478,8 +484,16 @@
           <div id="cfgAgentHint" class="muted small"></div>
         </label>
         <label class="field"><span>Model</span>
-          <select id="cfgModel"></select>
-          <input id="cfgModelCustom" class="hidden" placeholder="Model name (override)">
+          <div style="display:flex;gap:6px;align-items:center">
+            <select id="cfgModel" style="flex:1;min-width:0"></select>
+            <button id="cfgRefreshModels" type="button" class="btn" title="Fetch models from agent" style="padding:4px 8px;white-space:nowrap">Refresh</button>
+          </div>
+          <input id="cfgModelCustom" class="hidden" placeholder="Model name (manual)">
+          <div style="display:flex;gap:6px;align-items:center;margin-top:6px">
+            <input id="cfgModelManual" placeholder="Add model manually (e.g. provider/model)" style="flex:1;min-width:0">
+            <button id="cfgAddModel" type="button" class="btn" style="padding:4px 8px;white-space:nowrap">Add</button>
+          </div>
+          <div id="cfgModelHint" class="muted small"></div>
         </label>
         <label class="field" id="cfgPresetField"><span>Preset</span>
           <select id="cfgPreset"></select>

@@ -3234,20 +3234,40 @@ function renderAgentConfigHint(agent) {
     hint.className = "muted small";
   }
 }
+function currentConfigModelValue(agentId) {
+  const agent = agentInfo(agentId);
+  const hasModels = !!agent?.models?.some(v => v);
+  const custom = $("cfgModelCustom");
+  if (!hasModels && custom && !custom.classList.contains("hidden")) return custom.value.trim();
+  return $("cfgModel").value || "";
+}
+
+function renderModelConfigHint(agent, note) {
+  const hint = $("cfgModelHint");
+  if (!hint) return;
+  const parts = [];
+  const count = (agent?.models || []).filter(Boolean).length;
+  if (count) parts.push(`${count} model(s) tersedia`);
+  else parts.push("Belum ada model terdeteksi; bisa refresh atau tambah manual.");
+  if (note) parts.push(note);
+  hint.textContent = parts.join(" · ");
+}
+
 function applyAgentToConfig(agentId, model, preset) {
   const agent = agentInfo(agentId);
-  const models = agent?.models?.length ? agent.models : [""];
+  const modelList = (agent?.models || []).filter(Boolean);
   const presets = agent?.presets?.length ? agent.presets : [""];
-  const hasModels = models.some(v => v);
-  $("cfgModel").innerHTML = models.map(option).join("");
-  $("cfgModel").value = models.includes(model) ? model : "";
+  const hasModels = modelList.length > 0;
+  const keepCustom = !hasModels ? (model || "") : "";
+  $("cfgModel").innerHTML = (hasModels ? ["", ...modelList] : [""]).map(option).join("");
+  $("cfgModel").value = hasModels && modelList.includes(model) ? model : "";
   $("cfgModel").disabled = agent?.capabilities?.modelFlag === false;
   $("cfgModel").classList.toggle("hidden", !hasModels);
   const custom = $("cfgModelCustom");
   if (custom) {
     custom.classList.toggle("hidden", hasModels);
     custom.disabled = agent?.capabilities?.modelFlag === false;
-    custom.value = hasModels ? "" : (model || "");
+    custom.value = keepCustom;
   }
   $("cfgPreset").innerHTML = presets.map(option).join("");
   $("cfgPreset").value = presets.includes(preset) ? preset : "";
@@ -3255,6 +3275,7 @@ function applyAgentToConfig(agentId, model, preset) {
   $("cfgPreset").disabled = !showPreset;
   $("cfgPresetField")?.classList.toggle("hidden", !showPreset);
   renderAgentConfigHint(agent);
+  renderModelConfigHint(agent);
 }
 
 /* ── Host → UI ───────────────────────────────────────────── */
@@ -3296,9 +3317,30 @@ function handleHostMessage(msg) {
       if (!$("configModal").classList.contains("hidden")) {
         const s = active();
         const selected = populateAgentConfigSelect($("cfgAgent").value || s?.agent || state.defaultAgent);
-        applyAgentToConfig(selected, $("cfgModel").value || s?.model, $("cfgPreset").value || s?.preset);
+        const keepModel = currentConfigModelValue(selected) || s?.model || "";
+        applyAgentToConfig(selected, keepModel, $("cfgPreset").value || s?.preset);
       }
       break;
+    case "agentModels": {
+      if (msg.agent && Array.isArray(msg.models)) {
+        const a = agentInfo(msg.agent);
+        if (a) a.models = msg.models;
+        else state.agents.push({ id: msg.agent, label: msg.agent, models: msg.models, presets: [], capabilities: {}, installHint: "" });
+      }
+      if (!$("configModal").classList.contains("hidden")) {
+        const selected = populateAgentConfigSelect($("cfgAgent").value || msg.agent || state.defaultAgent);
+        if (selected === msg.agent) {
+          const manual = $("cfgModelManual");
+          const added = manual && manual.value.trim() && (msg.manualModels || []).includes(manual.value.trim());
+          if (added) manual.value = "";
+          const keep = currentConfigModelValue(selected) || (added ? msg.manualModels[msg.manualModels.length - 1] : "");
+          applyAgentToConfig(selected, keep, $("cfgPreset").value || "");
+          renderModelConfigHint(agentInfo(selected), msg.models?.length ? "Model diperbarui." : "Agent tidak mengembalikan daftar model.");
+        }
+      }
+      syncComposerAgent();
+      break;
+    }
     case "sessionConfigured": {
       const s = state.sessions.find(x => x.id === msg.sessionId);
       if (s) {
@@ -4211,15 +4253,40 @@ els.preset?.addEventListener("change", () => {
 $("cfgSave").onclick = () => {
   const s = active();
   if (!s) return closeConfig();
+  const agentId = $("cfgAgent")?.value;
   post({ type: "configureSession", sessionId: s.id,
-    agent: $("cfgAgent")?.value,
+    agent: agentId,
     preset: $("cfgPreset") ? $("cfgPreset").value : "",
     config: {
       persona: $("cfgPersona").value.trim(), instructions: $("cfgInstructions").value.trim(), skills: [...cfgDraft],
       avatar: cfgAvatar || $("cfgAvatarFree").value.trim(),
     },
-    model: $("cfgModelCustom") && !$("cfgModelCustom").classList.contains("hidden") ? $("cfgModelCustom").value.trim() : $("cfgModel").value });
+    model: currentConfigModelValue(agentId) });
 };
+$("cfgAgent")?.addEventListener("change", () => {
+  const agentId = $("cfgAgent").value;
+  applyAgentToConfig(agentId, "", "");
+  renderModelConfigHint(agentInfo(agentId), "Memuat model dari agent…");
+  post({ type: "refreshAgentModels", agent: agentId });
+});
+$("cfgRefreshModels")?.addEventListener("click", (e) => {
+  e.preventDefault();
+  const agentId = $("cfgAgent")?.value || state.defaultAgent;
+  renderModelConfigHint(agentInfo(agentId), "Memuat model dari agent…");
+  post({ type: "refreshAgentModels", agent: agentId });
+});
+$("cfgAddModel")?.addEventListener("click", (e) => {
+  e.preventDefault();
+  const agentId = $("cfgAgent")?.value || state.defaultAgent;
+  const model = $("cfgModelManual")?.value.trim();
+  if (!model) { $("cfgModelManual")?.focus(); return; }
+  post({ type: "addManualModel", agent: agentId, model });
+});
+$("cfgModelManual")?.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  $("cfgAddModel")?.click();
+});
 $("configModal").addEventListener("click", (e) => { if (e.target === $("configModal")) closeConfig(); });
 $("cfgAvatarFree").addEventListener("input", () => {
   cfgAvatar = $("cfgAvatarFree").value.trim();
