@@ -1,0 +1,13 @@
+.git
+.env
+**/node_modules
+**/out
+**/dist
+**/build
+web/public
+desktop
+vscode-extension
+intellij-plugin
+*.vsix
+*.log
+.DS_Store

@@ -1,0 +1,45 @@
+services:
+  opentui:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: opentui:local
+    container_name: opentui
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${BIND_HOST:-127.0.0.1}:${HOST_PORT:-7437}:7437"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 7437
+      OPENTUI_NO_OPEN: "1"
+      OPENTUI_CACHE_DIR: /data/cache
+      DB_SQLITE_DIR: /data/db
+      DB_DRIVER: ${DB_DRIVER:-sqlite}
+      DB_URL: ${DB_URL:-}
+      DB_HOST: ${DB_HOST:-127.0.0.1}
+      DB_PORT: ${DB_PORT:-}
+      DB_NAME: ${DB_NAME:-opentui}
+      DB_USER: ${DB_USER:-}
+      DB_PASSWORD: ${DB_PASSWORD:-}
+      DB_SSL: ${DB_SSL:-false}
+      EMAIL_HOST: ${EMAIL_HOST:-}
+      EMAIL_PORT: ${EMAIL_PORT:-587}
+      EMAIL_SECURE: ${EMAIL_SECURE:-false}
+      EMAIL_USER: ${EMAIL_USER:-}
+      EMAIL_PASSWORD: ${EMAIL_PASSWORD:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+      OPENTUI_AGENT: ${OPENTUI_AGENT:-open}
+      OPEN_CLI_PATH: ${OPEN_CLI_PATH:-}
+    volumes:
+      - opentui-data:/data
+      - ./workspace:/data/workspaces/project
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:7437/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  opentui-data:
