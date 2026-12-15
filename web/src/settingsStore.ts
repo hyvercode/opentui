@@ -1,110 +1,103 @@
-import * as fs from "fs";
-import * as path from "path";
-import { cacheDir } from "./appCache";
+import { getDriver } from "./store/driver";
+import { getDbConfig } from "./store/config";
 
-type SqliteDb = {
-  exec(sql: string): void;
-  prepare(sql: string): {
-    all(...args: unknown[]): any[];
-    get(...args: unknown[]): any;
-    run(...args: unknown[]): any;
-  };
-  close(): void;
-};
+function normAgent(agentId: string): string { return String(agentId || "").trim(); }
+function normModel(model: string): string { return String(model || "").trim(); }
 
-let db: SqliteDb | null = null;
-
-function getDb(): SqliteDb {
-  if (db) return db;
-  const dir = cacheDir();
-  fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, "settings.db");
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const BetterSqlite3 = require("better-sqlite3");
-  const conn = new BetterSqlite3(file) as SqliteDb;
-  conn.exec(`
-    CREATE TABLE IF NOT EXISTS agent_manual_models (
-      agent_id TEXT NOT NULL,
-      model TEXT NOT NULL,
-      created_at INTEGER NOT NULL,
-      PRIMARY KEY(agent_id, model)
-    );
-    CREATE TABLE IF NOT EXISTS app_settings (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL
-    );
-  `);
-  db = conn;
-  return conn;
+async function drv() {
+  // global scope
+  getDbConfig(); // ensure env loaded
+  return getDriver("global");
 }
 
-function normAgent(agentId: string): string {
-  return String(agentId || "").trim();
-}
-
-function normModel(model: string): string {
-  return String(model || "").trim();
-}
-
-export function listManualModels(agentId: string): string[] {
+export async function listManualModels(agentId: string): Promise<string[]> {
   const agent = normAgent(agentId);
   if (!agent) return [];
   try {
-    const rows = getDb().prepare(
-      "SELECT model FROM agent_manual_models WHERE agent_id = ? ORDER BY created_at DESC, model ASC"
-    ).all(agent) as Array<{ model: string }>;
-    return rows.map(r => normModel(r.model)).filter(Boolean);
+    const d = await drv();
+    if (d.kind === "mongo") {
+      const rows = await d.collection("agent_manual_models").find({ agent_id: agent }).sort({ created_at: -1, model: 1 }).toArray();
+      return rows.map((r: any) => normModel(r.model)).filter(Boolean);
+    }
+    const res = await d.query("SELECT model FROM agent_manual_models WHERE agent_id = ? ORDER BY created_at DESC, model ASC", [agent]);
+    return (res.rows || []).map((r: any) => normModel(r.model)).filter(Boolean);
   } catch {
     return [];
   }
 }
 
-export function addManualModel(agentId: string, model: string): string[] {
+export async function addManualModel(agentId: string, model: string): Promise<string[]> {
   const agent = normAgent(agentId);
   const m = normModel(model);
   if (!agent || !m) return listManualModels(agentId);
   try {
-    getDb().prepare(
-      "INSERT OR IGNORE INTO agent_manual_models(agent_id, model, created_at) VALUES (?, ?, ?)"
-    ).run(agent, m, Date.now());
+    const d = await drv();
+    if (d.kind === "mongo") {
+      await d.collection("agent_manual_models").updateOne(
+        { agent_id: agent, model: m },
+        { $setOnInsert: { agent_id: agent, model: m, created_at: Date.now() } },
+        { upsert: true },
+      );
+    } else {
+      const sql = d.kind === "postgres"
+        ? "INSERT INTO agent_manual_models(agent_id, model, created_at) VALUES (?, ?, ?) ON CONFLICT (agent_id, model) DO NOTHING"
+        : d.kind === "mysql"
+          ? "INSERT IGNORE INTO agent_manual_models(agent_id, model, created_at) VALUES (?, ?, ?)"
+          : "INSERT OR IGNORE INTO agent_manual_models(agent_id, model, created_at) VALUES (?, ?, ?)";
+      await d.query(sql, [agent, m, Date.now()]);
+    }
   } catch { /* ignore */ }
   return listManualModels(agent);
 }
 
-export function removeManualModel(agentId: string, model: string): string[] {
+export async function removeManualModel(agentId: string, model: string): Promise<string[]> {
   const agent = normAgent(agentId);
   const m = normModel(model);
   if (!agent || !m) return listManualModels(agentId);
   try {
-    getDb().prepare(
-      "DELETE FROM agent_manual_models WHERE agent_id = ? AND model = ?"
-    ).run(agent, m);
+    const d = await drv();
+    if (d.kind === "mongo") {
+      await d.collection("agent_manual_models").deleteOne({ agent_id: agent, model: m });
+    } else {
+      await d.query("DELETE FROM agent_manual_models WHERE agent_id = ? AND model = ?", [agent, m]);
+    }
   } catch { /* ignore */ }
   return listManualModels(agent);
 }
 
-export function getSetting(key: string): string | null {
+export async function getSetting(key: string): Promise<string | null> {
   const k = String(key || "").trim();
   if (!k) return null;
   try {
-    const row = getDb().prepare("SELECT value FROM app_settings WHERE key = ?").get(k) as { value?: string } | undefined;
+    const d = await drv();
+    if (d.kind === "mongo") {
+      const row = await d.collection("app_settings").findOne({ key: k });
+      return typeof row?.value === "string" ? row.value : null;
+    }
+    const res = await d.query("SELECT value FROM app_settings WHERE key = ?", [k]);
+    const row = res.rows?.[0] as any;
     return typeof row?.value === "string" ? row.value : null;
   } catch {
     return null;
   }
 }
 
-export function setSetting(key: string, value: string): void {
+export async function setSetting(key: string, value: string): Promise<void> {
   const k = String(key || "").trim();
   if (!k) return;
   try {
-    getDb().prepare(
-      "INSERT INTO app_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-    ).run(k, String(value ?? ""));
+    const d = await drv();
+    if (d.kind === "mongo") {
+      await d.collection("app_settings").updateOne({ key: k }, { $set: { key: k, value: String(value ?? "") } }, { upsert: true });
+    } else {
+      const sql = d.kind === "postgres"
+        ? "INSERT INTO app_settings(key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
+        : d.kind === "mysql"
+          ? "INSERT INTO app_settings(`key`, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)"
+          : "INSERT INTO app_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+      await d.query(sql, [k, String(value ?? "")]);
+    }
   } catch { /* ignore */ }
 }
 
-export function closeSettingsStore(): void {
-  try { db?.close(); } catch { /* ignore */ }
-  db = null;
-}
+export async function closeSettingsStore(): Promise<void> { /* drivers closed globally */ }

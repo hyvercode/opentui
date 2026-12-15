@@ -30,6 +30,7 @@ import { sessionStore, StoredSession, SessionConfig, PathRef } from "./sessionSt
 import { loadRecentProjects, pushRecentProject, removeRecentProject, clearRecentProjects, loadLastAgent, saveLastAgent } from "./appCache";
 import { addManualModel, listManualModels, removeManualModel } from "./settingsStore";
 import { memberStore, Member, MemberPublic } from "./memberStore";
+import { loadEnv, env } from "./env";
 import { DatabaseManager, DB_TYPES, AgentDbConnection } from "./database";
 import { agentDbEnv, agentDbTokenFor, appendAgentDbAudit, formatAgentDbPrompt, verifyAgentDbToken } from "./agentDbBridge";
 import {
@@ -152,42 +153,43 @@ function killAllTerminals(): void {
 }
 
 
-function publicMembers(root: string) {
+async function publicMembers(root: string) {
   const online = new Set<string>();
   for (const m of wsMembers.values()) online.add(m.id);
-  return memberStore.listMembers(root).map(m => ({ ...m, online: online.has(m.id) }));
+  const list = await memberStore.listMembers(root);
+  return list.map(m => ({ ...m, online: online.has(m.id) }));
 }
-function collabAuthPayload(root: string) {
-  const hasMembers = memberStore.hasMembers(root);
-  return { hasMembers, members: publicMembers(root), invites: memberStore.listInvites(root) };
+async function collabAuthPayload(root: string) {
+  const hasMembers = await memberStore.hasMembers(root);
+  return { hasMembers, members: await publicMembers(root), invites: await memberStore.listInvites(root) };
 }
-function sendAuthState(ws: WebSocket): void {
+async function sendAuthState(ws: WebSocket): Promise<void> {
   if (!state.workspace) return;
   const root = state.workspace.root;
   const m = wsMembers.get(ws);
-  send(ws, { type: "authState", ...collabAuthPayload(root), me: m ? { id: m.id, name: m.name, role: m.role } : null });
+  send(ws, { type: "authState", ...(await collabAuthPayload(root)), me: m ? { id: m.id, name: m.name, role: m.role } : null });
 }
 function broadcastAuthState(): void {
   if (!state.workspace) return;
-  for (const c of clients) sendAuthState(c);
+  for (const c of clients) void sendAuthState(c);
 }
-function requireMember(ws: WebSocket): Member | null {
+async function requireMember(ws: WebSocket): Promise<Member | null> {
   if (!state.workspace) return null;
   const root = state.workspace.root;
-  if (!memberStore.hasMembers(root)) return { id: "local", name: "Local", role: "owner", token: "", createdAt: 0 }; // no team configured -> open
+  if (!await memberStore.hasMembers(root)) return { id: "local", name: "Local", role: "owner", token: "", createdAt: 0 }; // no team configured -> open
   const m = wsMembers.get(ws);
   if (!m) {
     send(ws, { type: "authRequired", message: "Join this workspace with an invite token to collaborate." });
     return null;
   }
   // ensure still exists
-  const fresh = memberStore.getByToken(root, m.token);
+  const fresh = await memberStore.getByToken(root, m.token);
   if (!fresh) { wsMembers.delete(ws); send(ws, { type: "authRequired", message: "Your access was revoked." }); return null; }
   wsMembers.set(ws, fresh);
   return fresh;
 }
-function isOwner(ws: WebSocket): boolean {
-  const m = requireMember(ws);
+async function isOwner(ws: WebSocket): Promise<boolean> {
+  const m = await requireMember(ws);
   return !!m && m.role === "owner";
 }
 /** Persist sessions into the workspace memory; never blocks the stream. */
@@ -573,7 +575,7 @@ async function openWorkspace(dir: string, ws?: WebSocket): Promise<void> {
   if (ws) send(ws, payload);
   broadcast({ type: "workspaceOpened", root: resolved, files: state.files, context: sharedContext(),
     collab: collabPayload() }, ws);
-  if (ws) { refreshSessions(ws); sendAuthState(ws); }
+  if (ws) { await refreshSessions(ws); await sendAuthState(ws); }
   broadcastAuthState();
   void pushRecentProject(resolved).then(list => broadcastRecent(list));
   void cliAvailableCheck().then(available => broadcast({ type: "cliStatus", cliAvailable: available }));
@@ -777,8 +779,8 @@ function mergeModels(...lists: Array<string[] | undefined | null>): string[] {
   return out;
 }
 
-function modelsForAgent(a: AgentAdapter): string[] {
-  const manual = listManualModels(a.id);
+async function modelsForAgent(a: AgentAdapter): Promise<string[]> {
+  const manual = await listManualModels(a.id);
   const probed = agentModels.get(a.id);
   return mergeModels(probed, a.staticModels ?? [], manual);
 }
@@ -803,16 +805,16 @@ async function probeAgentModels(agentId: string): Promise<string[]> {
 }
 
 /** Compact adapter info advertised to the UI (`available` unknown until probed). */
-function agentSummaries(): Array<{ id: string; label: string; available?: boolean; version?: string;
-  installHint: string; models: string[]; presets: string[]; capabilities: AgentCapabilities }> {
-  return listAdapters().map((a: AgentAdapter) => {
+async function agentSummaries(): Promise<Array<{ id: string; label: string; available?: boolean; version?: string;
+  installHint: string; models: string[]; presets: string[]; capabilities: AgentCapabilities }>> {
+  return Promise.all(listAdapters().map(async (a: AgentAdapter) => {
     const status = agentStatus.get(a.id);
     return {
       id: a.id, label: a.label, available: status?.available, version: status?.version,
-      installHint: a.installHint, models: modelsForAgent(a), presets: a.staticPresets ?? [],
+      installHint: a.installHint, models: await modelsForAgent(a), presets: a.staticPresets ?? [],
       capabilities: a.capabilities,
     };
-  });
+  }));
 }
 
 /** Probes every adapter once (bounded by the adapter's version timeout) and
@@ -822,7 +824,7 @@ function probeAgents(): Promise<void> {
   agentProbe = Promise.all(listAdapters().map(async (a: AgentAdapter) => {
     await probeAgentModels(a.id);
   })).then(() => {
-    broadcast({ type: "agentsUpdated", agents: agentSummaries(), defaultAgent: defaultAgentId() });
+    void agentSummaries().then(agents => broadcast({ type: "agentsUpdated", agents, defaultAgent: defaultAgentId() }));
   }).finally(() => { agentProbe = null; });
   return agentProbe;
 }
@@ -1006,7 +1008,7 @@ function onConnection(ws: WebSocket): void {
       switch (m.type) {
       case "ready": {
         const recent = await recentProjects();          // make sure init carries the cached list
-        refreshSessions(ws);
+        await refreshSessions(ws);
         // `--cwd` is explicit startup intent: open it on the first client's
         // ready (or replay the state if that workspace is already open).
         if (state.pendingCwd && path.resolve(state.pendingCwd) !== state.workspace?.root) {
@@ -1190,7 +1192,7 @@ function onConnection(ws: WebSocket): void {
           // Keep manual/custom model values; only clear when switching agents and the
           // previous model is not known to the target agent (static/probed/manual).
           else if (agentChanged && nextModel) {
-            const known = new Set(modelsForAgent(adapter));
+            const known = new Set(await modelsForAgent(adapter));
             if (known.size && !known.has(nextModel)) nextModel = "";
           }
           let nextPreset = typeof m.preset === "string" ? String(m.preset) : (s.preset ?? "");
@@ -1206,7 +1208,7 @@ function onConnection(ws: WebSocket): void {
             void saveLastAgent(nextAgent);
             // Auto-fetch models for the newly selected agent so the UI can populate.
             void probeAgentModels(nextAgent).then(() => {
-              broadcast({ type: "agentsUpdated", agents: agentSummaries(), defaultAgent: defaultAgentId() });
+              void agentSummaries().then(agents => broadcast({ type: "agentsUpdated", agents, defaultAgent: defaultAgentId() }));
             });
           }
           broadcastCollab();
@@ -1216,10 +1218,12 @@ function onConnection(ws: WebSocket): void {
       case "refreshAgentModels": {
         const agentId = typeof m.agent === "string" ? m.agent.trim() : defaultAgentId();
         if (!isKnownAgent(agentId)) { send(ws, { type: "error", message: unknownAgentMessage(agentId) }); break; }
-        void probeAgentModels(agentId).then((models) => {
-          broadcast({ type: "agentsUpdated", agents: agentSummaries(), defaultAgent: defaultAgentId() });
-          send(ws, { type: "agentModels", agent: agentId, models, manualModels: listManualModels(agentId) });
-        });
+        void (async () => {
+          const models = await probeAgentModels(agentId);
+          const agents = await agentSummaries();
+          broadcast({ type: "agentsUpdated", agents, defaultAgent: defaultAgentId() });
+          send(ws, { type: "agentModels", agent: agentId, models, manualModels: await listManualModels(agentId) });
+        })();
         break;
       }
       case "addManualModel": {
@@ -1227,9 +1231,11 @@ function onConnection(ws: WebSocket): void {
         const model = typeof m.model === "string" ? m.model.trim() : "";
         if (!isKnownAgent(agentId)) { send(ws, { type: "error", message: unknownAgentMessage(agentId) }); break; }
         if (!model) { send(ws, { type: "error", message: "Model name is required." }); break; }
-        addManualModel(agentId, model);
-        send(ws, { type: "agentModels", agent: agentId, models: modelsForAgent(getAdapter(agentId)!), manualModels: listManualModels(agentId) });
-        broadcast({ type: "agentsUpdated", agents: agentSummaries(), defaultAgent: defaultAgentId() });
+        await addManualModel(agentId, model);
+        const models = await modelsForAgent(getAdapter(agentId)!);
+        send(ws, { type: "agentModels", agent: agentId, models, manualModels: await listManualModels(agentId) });
+        const agents = await agentSummaries();
+        broadcast({ type: "agentsUpdated", agents, defaultAgent: defaultAgentId() });
         break;
       }
       case "removeManualModel": {
@@ -1237,9 +1243,11 @@ function onConnection(ws: WebSocket): void {
         const model = typeof m.model === "string" ? m.model.trim() : "";
         if (!isKnownAgent(agentId)) { send(ws, { type: "error", message: unknownAgentMessage(agentId) }); break; }
         if (!model) { send(ws, { type: "error", message: "Model name is required." }); break; }
-        removeManualModel(agentId, model);
-        send(ws, { type: "agentModels", agent: agentId, models: modelsForAgent(getAdapter(agentId)!), manualModels: listManualModels(agentId) });
-        broadcast({ type: "agentsUpdated", agents: agentSummaries(), defaultAgent: defaultAgentId() });
+        await removeManualModel(agentId, model);
+        const models = await modelsForAgent(getAdapter(agentId)!);
+        send(ws, { type: "agentModels", agent: agentId, models, manualModels: await listManualModels(agentId) });
+        const agents = await agentSummaries();
+        broadcast({ type: "agentsUpdated", agents, defaultAgent: defaultAgentId() });
         break;
       }
       case "resumeSession": {
@@ -1252,29 +1260,29 @@ function onConnection(ws: WebSocket): void {
       // ── Shared collaboration board ────────────────────────────
       case "getCollab":
         send(ws, { type: "collabUpdated", collab: collabPayload() });
-        sendAuthState(ws);
+        await sendAuthState(ws);
         break;
       case "getTeamAuth":
-        sendAuthState(ws);
+        await sendAuthState(ws);
         break;
       case "createInvite": {
         if (!state.workspace) { send(ws, { type: "error", message: "Open a workspace first." }); break; }
         // First invite bootstraps owner identity for this browser.
         let me = wsMembers.get(ws);
-        if (!memberStore.hasMembers(state.workspace.root)) {
-          me = memberStore.ensureOwner(state.workspace.root, String(m.name || "Owner"));
+        if (!await memberStore.hasMembers(state.workspace.root)) {
+          me = await memberStore.ensureOwner(state.workspace.root, String(m.name || "Owner"));
           wsMembers.set(ws, me);
         } else {
-          if (!isOwner(ws)) { send(ws, { type: "error", message: "Only owner can invite members." }); break; }
+          if (!await isOwner(ws)) { send(ws, { type: "error", message: "Only owner can invite members." }); break; }
         }
-        const inv = memberStore.createInvite(state.workspace.root, String(m.inviteName || "Member"), (wsMembers.get(ws) || me)!.id);
+        const inv = await memberStore.createInvite(state.workspace.root, String(m.inviteName || "Member"), (wsMembers.get(ws) || me)!.id);
         send(ws, { type: "inviteCreated", invite: { id: inv.id, name: inv.name, token: inv.token, createdAt: inv.createdAt } });
         broadcastAuthState();
         break;
       }
       case "acceptInvite": {
         if (!state.workspace) { send(ws, { type: "error", message: "Open a workspace first." }); break; }
-        const mem = memberStore.acceptInvite(state.workspace.root, String(m.token || ""), typeof m.name === "string" ? m.name : undefined);
+        const mem = await memberStore.acceptInvite(state.workspace.root, String(m.token || ""), typeof m.name === "string" ? m.name : undefined);
         if (!mem) { send(ws, { type: "error", message: "Invite token invalid or already used." }); break; }
         wsMembers.set(ws, mem);
         send(ws, { type: "authJoined", me: { id: mem.id, name: mem.name, role: mem.role }, token: mem.token });
@@ -1283,15 +1291,15 @@ function onConnection(ws: WebSocket): void {
       }
       case "revokeInvite": {
         if (!state.workspace) { send(ws, { type: "error", message: "Open a workspace first." }); break; }
-        if (!isOwner(ws)) { send(ws, { type: "error", message: "Only owner can revoke invites." }); break; }
-        memberStore.revokeInvite(state.workspace.root, String(m.inviteId || ""));
+        if (!await isOwner(ws)) { send(ws, { type: "error", message: "Only owner can revoke invites." }); break; }
+        await memberStore.revokeInvite(state.workspace.root, String(m.inviteId || ""));
         broadcastAuthState();
         break;
       }
       case "removeMember": {
         if (!state.workspace) { send(ws, { type: "error", message: "Open a workspace first." }); break; }
-        if (!isOwner(ws)) { send(ws, { type: "error", message: "Only owner can remove members." }); break; }
-        memberStore.removeMember(state.workspace.root, String(m.memberId || ""));
+        if (!await isOwner(ws)) { send(ws, { type: "error", message: "Only owner can remove members." }); break; }
+        await memberStore.removeMember(state.workspace.root, String(m.memberId || ""));
         // drop sockets of removed member
         for (const [sock, mem] of wsMembers.entries()) {
           if (mem.id === String(m.memberId || "")) { wsMembers.delete(sock); send(sock, { type: "authRequired", message: "Your access was removed." }); }
@@ -1301,17 +1309,17 @@ function onConnection(ws: WebSocket): void {
       }
       case "authResume": {
         if (!state.workspace) { send(ws, { type: "error", message: "Open a workspace first." }); break; }
-        const mem = memberStore.getByToken(state.workspace.root, String(m.token || ""));
+        const mem = await memberStore.getByToken(state.workspace.root, String(m.token || ""));
         if (!mem) { send(ws, { type: "authRequired", message: "Session member tidak valid. Gunakan invite token." }); break; }
         wsMembers.set(ws, mem);
         send(ws, { type: "authJoined", me: { id: mem.id, name: mem.name, role: mem.role }, token: mem.token });
-        sendAuthState(ws);
+        await sendAuthState(ws);
         broadcastAuthState();
         break;
       }
       case "postNote": {
         if (!state.workspace) { send(ws, { type: "error", message: "Open a workspace first." }); break; }
-        if (!requireMember(ws)) break;
+        if (!await requireMember(ws)) break;
         const session = sessionFor(m);
         if (!session) { send(ws, { type: "error", message: "Unknown session." }); break; }
         const text = redactSecrets(cleanCollabText(m.text, COLLAB_LIMITS.noteText)).slice(0, COLLAB_LIMITS.noteText);
@@ -1327,7 +1335,7 @@ function onConnection(ws: WebSocket): void {
       }
       case "sendAgent": {
         if (!state.workspace) { send(ws, { type: "error", message: "Open a workspace first." }); break; }
-        if (!requireMember(ws)) break;
+        if (!await requireMember(ws)) break;
         const fromId = String(m.from ?? "");
         const from = fromId ? state.sessions.find(s => s.id === fromId) : undefined;
         if (fromId && !from) { send(ws, { type: "error", message: "Unknown sender session." }); break; }
@@ -1349,7 +1357,7 @@ function onConnection(ws: WebSocket): void {
       }
       case "broadcast": {
         if (!state.workspace) { send(ws, { type: "error", message: "Open a workspace first." }); break; }
-        if (!requireMember(ws)) break;
+        if (!await requireMember(ws)) break;
         const fromId = String(m.from ?? "");
         const from = fromId ? state.sessions.find(s => s.id === fromId) : undefined;
         if (fromId && !from) { send(ws, { type: "error", message: "Unknown sender session." }); break; }
@@ -1369,7 +1377,7 @@ function onConnection(ws: WebSocket): void {
       }
       case "createTask": {
         if (!state.workspace) { send(ws, { type: "error", message: "Open a workspace first." }); break; }
-        if (!requireMember(ws)) break;
+        if (!await requireMember(ws)) break;
         const title = cleanCollabText(m.title, COLLAB_LIMITS.taskTitle);
         if (!title) { send(ws, { type: "error", message: "Task title is required." }); break; }
         let owner = "";
@@ -1387,7 +1395,7 @@ function onConnection(ws: WebSocket): void {
       }
       case "claimTask": {
         if (!state.workspace) { send(ws, { type: "error", message: "Open a workspace first." }); break; }
-        if (!requireMember(ws)) break;
+        if (!await requireMember(ws)) break;
         const session = sessionFor(m);
         if (!session) { send(ws, { type: "error", message: "Claim a task from a real session." }); break; }
         const id = String(m.id ?? "");
@@ -1413,7 +1421,7 @@ function onConnection(ws: WebSocket): void {
       }
       case "completeTask": {
         if (!state.workspace) { send(ws, { type: "error", message: "Open a workspace first." }); break; }
-        if (!requireMember(ws)) break;
+        if (!await requireMember(ws)) break;
         const session = sessionFor(m);
         const task = state.collab.tasks.find(t => t.id === String(m.id ?? ""));
         if (!task) { send(ws, { type: "error", message: "Task not found." }); break; }
@@ -1429,7 +1437,7 @@ function onConnection(ws: WebSocket): void {
       }
       case "deleteTask": {
         if (!state.workspace) { send(ws, { type: "error", message: "Open a workspace first." }); break; }
-        if (!requireMember(ws)) break;
+        if (!await requireMember(ws)) break;
         const session = sessionFor(m);
         const task = state.collab.tasks.find(t => t.id === String(m.id ?? ""));
         if (!task) { send(ws, { type: "error", message: "Task not found." }); break; }
@@ -1443,7 +1451,7 @@ function onConnection(ws: WebSocket): void {
       }
       case "lockFile": {
         if (!state.workspace) { send(ws, { type: "error", message: "Open a workspace first." }); break; }
-        if (!requireMember(ws)) break;
+        if (!await requireMember(ws)) break;
         const session = sessionFor(m);
         if (!session) { send(ws, { type: "error", message: "Claim files from a real session." }); break; }
         const rel = cleanCollabPath(m.path);
@@ -1467,7 +1475,7 @@ function onConnection(ws: WebSocket): void {
       }
       case "unlockFile": {
         if (!state.workspace) { send(ws, { type: "error", message: "Open a workspace first." }); break; }
-        if (!requireMember(ws)) break;
+        if (!await requireMember(ws)) break;
         const session = sessionFor(m);
         const rel = cleanCollabPath(m.path);
         const lock = state.collab.locks.find(l => l.path === rel);
@@ -1742,11 +1750,12 @@ function onConnection(ws: WebSocket): void {
   ws.on("close", () => { clients.delete(ws); wsMembers.delete(ws); killTerminals(ws); broadcastAuthState(); });
 }
 
-function refreshSessions(ws: WebSocket): void {
+async function refreshSessions(ws: WebSocket): Promise<void> {
   const def = getAdapter(defaultAgentId());
+  const agents = await agentSummaries();
   send(ws, { type: "init", sessions: state.sessions, activeSessionId: state.activeId,
     models: def?.staticModels ?? [], presets: def?.staticPresets ?? [], defaultModel: defaultModel(),
-    agents: agentSummaries(), defaultAgent: defaultAgentId(),
+    agents, defaultAgent: defaultAgentId(),
     skills: SKILL_CATALOG, personas: PERSONA_CATALOG,
     recentProjects: recentCache ?? [], collab: collabPayload() });
 }
@@ -1756,7 +1765,7 @@ function sendWorkspaceState(ws: WebSocket): void {
   if (!state.workspace) return;
   send(ws, { type: "workspaceOpened", root: state.workspace.root, files: state.files,
     context: sharedContext(), collab: collabPayload() });
-  sendAuthState(ws);
+  void sendAuthState(ws);
 }
 
 export function createServer(opts: { cli?: string; agent?: string; cwd?: string | null; uiRoot: string }) {
@@ -2186,13 +2195,14 @@ export function createServer(opts: { cli?: string; agent?: string; cwd?: string 
 
 // ── entry ──────────────────────────────────────────────────────
 function main(): void {
+  loadEnv();
   const argv = process.argv.slice(2);
   const portArg = argv.indexOf("--port");
-  const port = portArg >= 0 ? Number(argv[portArg + 1]) || 7437 : Number(process.env.PORT) || 7437;
+  const port = portArg >= 0 ? Number(argv[portArg + 1]) || 7437 : Number(env("PORT", "7437")) || 7437;
   // The integrated terminal can run arbitrary commands, so bind to loopback
   // unless the user explicitly opts into another interface.
   const hostArg = argv.indexOf("--host");
-  const host = hostArg >= 0 ? argv[hostArg + 1] : process.env.HOST || "127.0.0.1";
+  const host = hostArg >= 0 ? argv[hostArg + 1] : env("HOST", "127.0.0.1");
   const { agent, cli, cwd } = cliOptions(argv);
   const uiRoot = path.join(__dirname, "..", "public");
 

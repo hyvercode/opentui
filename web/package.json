@@ -15,7 +15,8 @@
     "start": "npm run compile && node -e \"require('fs').cpSync('../workspace-ui','public',{recursive:true})\" && node out/server.js",
     "dev": "tsc -w -p ./",
     "test": "npm run compile && node --test --test-force-exit test/",
-    "smoke:agents": "npm run compile && node scripts/smoke-agents.js"
+    "smoke:agents": "npm run compile && node scripts/smoke-agents.js",
+    "db:migrate": "npm run compile && node scripts/migrate.js"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",

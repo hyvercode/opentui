@@ -1,12 +1,6 @@
-import * as fs from "fs";
-import * as path from "path";
 import * as crypto from "crypto";
-
-type SqliteDb = {
-  exec(sql: string): void;
-  prepare(sql: string): { all(...args: unknown[]): any[]; get(...args: unknown[]): any; run(...args: unknown[]): any };
-  close(): void;
-};
+import { getDriver } from "./store/driver";
+import { getDbConfig } from "./store/config";
 
 export interface Member {
   id: string;
@@ -34,122 +28,144 @@ export interface MemberPublic {
   online?: boolean;
 }
 
-function uid(prefix: string): string {
-  return `${prefix}_${crypto.randomBytes(8).toString("hex")}`;
+function uid(prefix: string): string { return `${prefix}_${crypto.randomBytes(8).toString("hex")}`; }
+function token(): string { return crypto.randomBytes(18).toString("base64url"); }
+function normRoot(root: string): string { return String(root || "").trim(); }
+
+async function drv(root: string) {
+  getDbConfig();
+  const cfg = getDbConfig();
+  // For external DBs use global driver and scope by workspace_root column.
+  if (cfg.driver === "sqlite") return getDriver("workspace", normRoot(root));
+  return getDriver("global");
 }
-function token(): string {
-  return crypto.randomBytes(18).toString("base64url");
+
+function mapMember(r: any): Member {
+  return { id: String(r.id), name: String(r.name), role: r.role === "owner" ? "owner" : "member", token: String(r.token), createdAt: Number(r.created_at ?? r.createdAt) || 0 };
 }
 
 export class MemberStore {
-  private db: SqliteDb | null = null;
-  private root = "";
-
-  private open(root: string): SqliteDb {
-    if (this.db && this.root === root) return this.db;
-    this.close();
-    const dir = path.join(root, ".opentui");
-    fs.mkdirSync(dir, { recursive: true });
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const BetterSqlite3 = require("better-sqlite3");
-    const conn = new BetterSqlite3(path.join(dir, "members.db")) as SqliteDb;
-    conn.exec(`
-      CREATE TABLE IF NOT EXISTS members (
-        id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, token TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS invites (
-        id TEXT PRIMARY KEY, name TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
-        created_by TEXT NOT NULL, created_at INTEGER NOT NULL, used_by TEXT NOT NULL DEFAULT '', used_at INTEGER NOT NULL DEFAULT 0
-      );
-    `);
-    this.db = conn;
-    this.root = root;
-    return conn;
+  async hasMembers(root: string): Promise<boolean> {
+    const d = await drv(root);
+    const ws = normRoot(root);
+    if (d.kind === "mongo") {
+      const n = await d.collection("members").countDocuments({ workspace_root: ws }, { limit: 1 });
+      return n > 0;
+    }
+    const r = await d.query("SELECT COUNT(1) as n FROM members WHERE workspace_root = ?", [ws]);
+    return Number((r.rows?.[0] as any)?.n || 0) > 0;
   }
 
-  close(): void {
-    try { this.db?.close(); } catch { /* ignore */ }
-    this.db = null;
-    this.root = "";
+  async listMembers(root: string): Promise<MemberPublic[]> {
+    const d = await drv(root);
+    const ws = normRoot(root);
+    if (d.kind === "mongo") {
+      const rows = await d.collection("members").find({ workspace_root: ws }).sort({ created_at: 1 }).toArray();
+      return rows.map((r: any) => ({ id: String(r.id), name: String(r.name), role: r.role === "owner" ? "owner" : "member", createdAt: Number(r.created_at) || 0 }));
+    }
+    const r = await d.query("SELECT id,name,role,created_at FROM members WHERE workspace_root = ? ORDER BY created_at ASC", [ws]);
+    return (r.rows || []).map((x: any) => ({ id: String(x.id), name: String(x.name), role: x.role === "owner" ? "owner" : "member", createdAt: Number(x.created_at) || 0 }));
   }
 
-  hasMembers(root: string): boolean {
-    const row = this.open(root).prepare("SELECT COUNT(1) as n FROM members").get() as { n?: number } | undefined;
-    return Number(row?.n || 0) > 0;
-  }
-
-  listMembers(root: string): MemberPublic[] {
-    const rows = this.open(root).prepare("SELECT id,name,role,created_at FROM members ORDER BY created_at ASC").all() as any[];
-    return rows.map(r => ({ id: String(r.id), name: String(r.name), role: r.role === "owner" ? "owner" : "member", createdAt: Number(r.created_at) || 0 }));
-  }
-
-  getByToken(root: string, tok: string): Member | null {
+  async getByToken(root: string, tok: string): Promise<Member | null> {
     const t = String(tok || "").trim();
     if (!t) return null;
-    const r = this.open(root).prepare("SELECT id,name,role,token,created_at FROM members WHERE token = ?").get(t) as any;
-    if (!r) return null;
-    return { id: String(r.id), name: String(r.name), role: r.role === "owner" ? "owner" : "member", token: String(r.token), createdAt: Number(r.created_at) || 0 };
+    const d = await drv(root);
+    const ws = normRoot(root);
+    if (d.kind === "mongo") {
+      const r = await d.collection("members").findOne({ workspace_root: ws, token: t });
+      return r ? mapMember(r) : null;
+    }
+    const r = await d.query("SELECT id,name,role,token,created_at FROM members WHERE workspace_root = ? AND token = ?", [ws, t]);
+    return r.rows?.[0] ? mapMember(r.rows[0]) : null;
   }
 
-  ensureOwner(root: string, name: string): Member {
-    const db = this.open(root);
-    const existing = db.prepare("SELECT id,name,role,token,created_at FROM members WHERE role='owner' ORDER BY created_at ASC LIMIT 1").get() as any;
-    if (existing) return { id: String(existing.id), name: String(existing.name), role: "owner", token: String(existing.token), createdAt: Number(existing.created_at) || 0 };
-    if (this.hasMembers(root)) {
-      // members exist but no owner (unlikely) - promote none, just create owner
+  async ensureOwner(root: string, name: string): Promise<Member> {
+    const d = await drv(root);
+    const ws = normRoot(root);
+    if (d.kind === "mongo") {
+      const existing = await d.collection("members").findOne({ workspace_root: ws, role: "owner" }, { sort: { created_at: 1 } });
+      if (existing) return mapMember(existing);
+      const m: Member = { id: uid("mem"), name: String(name || "Owner").slice(0, 60) || "Owner", role: "owner", token: token(), createdAt: Date.now() };
+      await d.collection("members").insertOne({ ...m, workspace_root: ws, created_at: m.createdAt });
+      return m;
     }
+    const ex = await d.query("SELECT id,name,role,token,created_at FROM members WHERE workspace_root = ? AND role='owner' ORDER BY created_at ASC LIMIT 1", [ws]);
+    if (ex.rows?.[0]) return mapMember(ex.rows[0]);
     const m: Member = { id: uid("mem"), name: String(name || "Owner").slice(0, 60) || "Owner", role: "owner", token: token(), createdAt: Date.now() };
-    db.prepare("INSERT INTO members(id,name,role,token,created_at) VALUES (?,?,?,?,?)").run(m.id, m.name, m.role, m.token, m.createdAt);
+    await d.query("INSERT INTO members(id,workspace_root,name,role,token,created_at) VALUES (?,?,?,?,?,?)", [m.id, ws, m.name, m.role, m.token, m.createdAt]);
     return m;
   }
 
-  createInvite(root: string, name: string, createdBy: string): Invite {
+  async createInvite(root: string, name: string, createdBy: string): Promise<Invite> {
+    const d = await drv(root); const ws = normRoot(root);
     const inv: Invite = { id: uid("inv"), name: String(name || "Member").slice(0, 60) || "Member", token: token(), createdBy, createdAt: Date.now(), usedBy: "", usedAt: 0 };
-    this.open(root).prepare("INSERT INTO invites(id,name,token,created_by,created_at,used_by,used_at) VALUES (?,?,?,?,?,?,?)")
-      .run(inv.id, inv.name, inv.token, inv.createdBy, inv.createdAt, "", 0);
+    if (d.kind === "mongo") {
+      await d.collection("invites").insertOne({ ...inv, workspace_root: ws, created_by: inv.createdBy, created_at: inv.createdAt, used_by: "", used_at: 0 });
+      return inv;
+    }
+    await d.query("INSERT INTO invites(id,workspace_root,name,token,created_by,created_at,used_by,used_at) VALUES (?,?,?,?,?,?,?,?)",
+      [inv.id, ws, inv.name, inv.token, inv.createdBy, inv.createdAt, "", 0]);
     return inv;
   }
 
-  listInvites(root: string): Array<Omit<Invite, "token"> & { tokenPreview: string }> {
-    const rows = this.open(root).prepare("SELECT id,name,token,created_by,created_at,used_by,used_at FROM invites ORDER BY created_at DESC LIMIT 50").all() as any[];
-    return rows.map(r => {
-      const tok = String(r.token);
-      return { id: String(r.id), name: String(r.name), tokenPreview: tok.slice(0, 4) + "…" + tok.slice(-4), createdBy: String(r.created_by), createdAt: Number(r.created_at) || 0, usedBy: String(r.used_by || ""), usedAt: Number(r.used_at) || 0 };
-    });
+  async listInvites(root: string): Promise<Array<Omit<Invite, "token"> & { tokenPreview: string }>> {
+    const d = await drv(root); const ws = normRoot(root);
+    const map = (r: any) => {
+      const tok = String(r.token || "");
+      return { id: String(r.id), name: String(r.name), tokenPreview: tok ? tok.slice(0, 4) + "…" + tok.slice(-4) : "", createdBy: String((r.created_by ?? r.createdBy) ?? ""), createdAt: Number(r.created_at ?? r.createdAt) || 0, usedBy: String((r.used_by ?? r.usedBy) || ""), usedAt: Number(r.used_at ?? r.usedAt) || 0 };
+    };
+    if (d.kind === "mongo") {
+      const rows = await d.collection("invites").find({ workspace_root: ws }).sort({ created_at: -1 }).limit(50).toArray();
+      return rows.map(map);
+    }
+    const r = await d.query("SELECT id,name,token,created_by,created_at,used_by,used_at FROM invites WHERE workspace_root = ? ORDER BY created_at DESC LIMIT 50", [ws]);
+    return (r.rows || []).map(map);
   }
 
-  acceptInvite(root: string, inviteToken: string, memberName?: string): Member | null {
+  async acceptInvite(root: string, inviteToken: string, memberName?: string): Promise<Member | null> {
     const t = String(inviteToken || "").trim();
     if (!t) return null;
-    const db = this.open(root);
-    const inv = db.prepare("SELECT id,name,token,created_by,created_at,used_by,used_at FROM invites WHERE token = ?").get(t) as any;
+    const d = await drv(root); const ws = normRoot(root);
+    if (d.kind === "mongo") {
+      const inv = await d.collection("invites").findOne({ workspace_root: ws, token: t });
+      if (!inv || String(inv.used_by || "")) return null;
+      const m: Member = { id: uid("mem"), name: String(memberName || inv.name || "Member").slice(0, 60) || "Member", role: "member", token: token(), createdAt: Date.now() };
+      await d.collection("members").insertOne({ ...m, workspace_root: ws, created_at: m.createdAt });
+      await d.collection("invites").updateOne({ _id: inv._id }, { $set: { used_by: m.id, used_at: Date.now() } });
+      return m;
+    }
+    const invRes = await d.query("SELECT id,name,token,created_by,created_at,used_by,used_at FROM invites WHERE workspace_root = ? AND token = ?", [ws, t]);
+    const inv = invRes.rows?.[0] as any;
     if (!inv) return null;
-    if (String(inv.used_by || "")) {
-      // already used - allow same token to return existing member? no, security. return null.
-      return null;
-    }
+    if (String(inv.used_by || "")) return null;
     const m: Member = { id: uid("mem"), name: String(memberName || inv.name || "Member").slice(0, 60) || "Member", role: "member", token: token(), createdAt: Date.now() };
-    const tx = (db as any).transaction ? (db as any).transaction(() => {
-      db.prepare("INSERT INTO members(id,name,role,token,created_at) VALUES (?,?,?,?,?)").run(m.id, m.name, m.role, m.token, m.createdAt);
-      db.prepare("UPDATE invites SET used_by=?, used_at=? WHERE id=?").run(m.id, Date.now(), String(inv.id));
-    }) : null;
-    if (tx) tx();
-    else {
-      db.prepare("INSERT INTO members(id,name,role,token,created_at) VALUES (?,?,?,?,?)").run(m.id, m.name, m.role, m.token, m.createdAt);
-      db.prepare("UPDATE invites SET used_by=?, used_at=? WHERE id=?").run(m.id, Date.now(), String(inv.id));
-    }
+    // best-effort non-transactional for cross-db simplicity (SQLite runs single-process anyway)
+    await d.query("INSERT INTO members(id,workspace_root,name,role,token,created_at) VALUES (?,?,?,?,?,?)", [m.id, ws, m.name, m.role, m.token, m.createdAt]);
+    await d.query("UPDATE invites SET used_by=?, used_at=? WHERE id=? AND workspace_root = ?", [m.id, Date.now(), String(inv.id), ws]);
     return m;
   }
 
-  revokeInvite(root: string, inviteId: string): void {
-    this.open(root).prepare("DELETE FROM invites WHERE id = ? AND used_by = ''").run(String(inviteId || ""));
+  async revokeInvite(root: string, inviteId: string): Promise<void> {
+    const d = await drv(root); const ws = normRoot(root);
+    const id = String(inviteId || "");
+    if (d.kind === "mongo") { await d.collection("invites").deleteOne({ workspace_root: ws, id, used_by: "" }); return; }
+    await d.query("DELETE FROM invites WHERE id = ? AND workspace_root = ? AND used_by = ''", [id, ws]);
   }
 
-  removeMember(root: string, memberId: string): void {
-    const db = this.open(root);
-    const r = db.prepare("SELECT role FROM members WHERE id=?").get(String(memberId||"")) as any;
-    if (!r || r.role === "owner") return;
-    db.prepare("DELETE FROM members WHERE id=?").run(String(memberId||""));
+  async removeMember(root: string, memberId: string): Promise<void> {
+    const d = await drv(root); const ws = normRoot(root);
+    const id = String(memberId || "");
+    if (d.kind === "mongo") {
+      const r = await d.collection("members").findOne({ workspace_root: ws, id });
+      if (!r || r.role === "owner") return;
+      await d.collection("members").deleteOne({ workspace_root: ws, id });
+      return;
+    }
+    const r = await d.query("SELECT role FROM members WHERE workspace_root = ? AND id=?", [ws, id]);
+    const role = (r.rows?.[0] as any)?.role;
+    if (!role || role === "owner") return;
+    await d.query("DELETE FROM members WHERE workspace_root = ? AND id=?", [ws, id]);
   }
 }
 
