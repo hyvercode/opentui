@@ -334,11 +334,6 @@
           <button id="mdPreviewBtn" class="md-mode-btn active" aria-pressed="true">Preview</button>
           <button id="mdCodeBtn" class="md-mode-btn" aria-pressed="false">Code</button>
         </div>
-        <div class="md-mode" role="group" aria-label="File edit">
-          <button id="editFileBtn" class="md-mode-btn" title="Edit this file" disabled>Edit</button>
-          <button id="saveFileBtn" class="md-mode-btn hidden" title="Save file (Ctrl/Cmd+S)">Save</button>
-          <button id="cancelEditBtn" class="md-mode-btn hidden" title="Cancel editing">Cancel</button>
-        </div>
         <div id="codeInspectGroup" class="md-mode hidden" role="group" aria-label="Code inspect">
           <button id="codeInspect" class="md-mode-btn" aria-pressed="false"
                   title="Pick code lines — click a line (Shift-click for a range) to attach file:line to the next message">⌖ Inspect</button>
@@ -394,6 +389,7 @@
           <span id="statusLang" class="status-item"></span>
         </div>
         <div class="status-right">
+          <span id="saveState" class="status-item hidden">● unsaved</span>
           <span id="statusSize" class="status-item"></span>
           <span id="statusLines" class="status-item"></span>
           <span class="status-item">UTF-8</span>

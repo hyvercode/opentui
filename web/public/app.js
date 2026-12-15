@@ -22,7 +22,8 @@ const state = {
   view: "explorer",        // active sidebar view: "explorer" | "search" | "git" | "office"
   openFile: null,          // relative path currently previewed
   selectedRel: "",         // last clicked tree path ("dir/" for folders)
-  editingFile: false,      // textarea edit mode for the open file
+  editingFile: false,      // textarea is the active editor for the open file
+  editorDirty: false,      // unsaved changes in the active editor
   previewTruncated: false, // preview was clipped; editing is disabled
   openDiff: null,          // { rel, staged } when the editor shows a git diff
   previewText: "",         // last fileContent, so the md view can re-render without refetching
@@ -405,43 +406,29 @@ function renderMarkdown(src, rel) {
 function canEditFile() {
   return !!state.openFile && !state.liveOn && !state.db.workbench && !state.previewTruncated;
 }
-function updateEditButtons() {
-  const edit = $("editFileBtn");
-  const save = $("saveFileBtn");
-  const cancel = $("cancelEditBtn");
-  if (!edit || !save || !cancel) return;
-  edit.classList.toggle("hidden", state.editingFile);
-  save.classList.toggle("hidden", !state.editingFile);
-  cancel.classList.toggle("hidden", !state.editingFile);
-  edit.disabled = !canEditFile();
-  edit.title = state.previewTruncated ? "Preview truncated — edit in a full editor" : "Edit this file";
+function markDirty(dirty) {
+  state.editorDirty = !!dirty;
+  const base = state.openFile ? baseName(state.openFile) : "—";
+  els.editorTabName.textContent = state.editorDirty ? `${base} •` : base;
+  els.editorTabName.title = state.openFile
+    ? (state.editorDirty ? `${state.openFile} — unsaved (Ctrl/Cmd+S)` : state.openFile) : "";
+  $("saveState")?.classList.toggle("hidden", !state.editorDirty);
+}
+function syncEditorVisibility() {
+  const on = !!state.openFile && state.editingFile && !state.liveOn && !state.db.workbench && !state.previewTruncated;
+  els.fileEditor.classList.toggle("hidden", !on);
+  const mdPreview = !!state.openFile && langOf(state.openFile).id === "markdown" && state.mdView === "preview";
+  els.previewCode.classList.toggle("hidden", on || mdPreview);
   syncCodeInspectButton();
 }
-function enterEditMode() {
-  if (!canEditFile()) return;
-  state.editingFile = true;
-  els.fileEditor.value = state.previewText;
-  els.fileEditor.classList.remove("hidden");
-  els.previewCode.classList.add("hidden");
-  els.previewMarkdown.classList.add("hidden");
-  updateEditButtons();
-  els.fileEditor.focus();
-}
-function exitEditMode() {
-  state.editingFile = false;
-  els.fileEditor.classList.add("hidden");
-  renderPreview(state.previewText, state.openFile);
-  updateEditButtons();
-}
 function saveEdit() {
-  if (!state.editingFile || !state.openFile) return;
+  if (!canEditFile() || !state.editingFile) return;
   post({ type: "writeFile", rel: state.openFile, text: els.fileEditor.value });
 }
 
 function renderPreview(text, rel) {
   const lang = langOf(rel);
   const src = String(text ?? "").replace(/\r\n?/g, "\n");
-  if (state.editingFile) { state.previewText = src; return; }
   state.previewText = src;
   const lines = src.split("\n");
   // Very large previews render as plain text to keep the DOM responsive.
@@ -476,6 +463,7 @@ function renderPreview(text, rel) {
   }
   els.previewCode.classList.toggle("inspecting", state.codeInspect);
   applyCodePickHighlights();
+  syncEditorVisibility();
   els.editorBody.scrollTop = 0;
   els.editorBody.scrollLeft = 0;
   els.statusLang.textContent = lang.label;
@@ -486,6 +474,14 @@ function revealSearchHit() {
   const target = state.pendingReveal;
   state.pendingReveal = null;
   if (!target) return;
+  if (state.editingFile) {
+    const lines = els.fileEditor.value.split("\n");
+    const at = lines.slice(0, Math.max(0, target.line - 1)).join("\n").length
+      + (target.line > 1 ? 1 : 0) + Math.max(0, (target.column || 1) - 1);
+    els.fileEditor.focus();
+    els.fileEditor.setSelectionRange(at, at + Math.max(0, target.length || 0));
+    return;
+  }
   els.previewCode.querySelectorAll(".code-line.search-hit")
     .forEach(el => el.classList.remove("search-hit"));
   const line = els.previewCode.querySelectorAll(".code-line")[target.line - 1];
@@ -496,8 +492,11 @@ function revealSearchHit() {
 
 function setMdView(mode) {
   if (!state.openFile) return;
+  if (state.editorDirty && mode === "preview") { flashError("Simpan dulu perubahan (Ctrl/Cmd+S)."); return; }
   state.mdView = mode === "code" ? "code" : "preview";
   if (state.mdView === "preview" && state.codeInspect) setCodeInspect(false);
+  state.editingFile = state.mdView === "code" && canEditFile();
+  els.fileEditor.value = state.previewText;
   renderPreview(state.previewText, state.openFile);
 }
 
@@ -505,8 +504,10 @@ function resetEditor() {
   closeLive();
   hideDbWorkbench();
   state.editingFile = false;
+  state.editorDirty = false;
   state.previewTruncated = false;
   els.fileEditor.classList.add("hidden");
+  markDirty(false);
   state.pendingReveal = null;
   setCodeInspect(false);
   syncCodeInspectButton();
@@ -1396,17 +1397,49 @@ function deleteWorkspaceEntry(entry) {
   post({ type: "deleteWorkspaceEntry", rel: entry.path });
 }
 
+function addCtxItem(menu, label, fn) {
+  const item = document.createElement("button");
+  item.type = "button";
+  item.setAttribute("role", "menuitem");
+  item.textContent = label;
+  item.onclick = () => { closeCtxMenu(); fn(); };
+  menu.appendChild(item);
+}
+function placeCtxMenu(x, y) {
+  const menu = els.ctxMenu;
+  menu.classList.remove("hidden");
+  menu.style.left = x + "px";
+  menu.style.top = y + "px";
+  const rect = menu.getBoundingClientRect();
+  if (rect.right > innerWidth - 8) menu.style.left = Math.max(8, innerWidth - rect.width - 8) + "px";
+  if (rect.bottom > innerHeight - 8) menu.style.top = Math.max(8, innerHeight - rect.height - 8) + "px";
+  menu.querySelector("button")?.focus();
+}
+function sendCodeToChat(code, rel, lang) {
+  const body = String(code || "").replace(/\s+$/, "");
+  if (!body) return;
+  const fence = lang || "";
+  const source = rel ? `Dari \`${rel}\`:\n` : "";
+  const snippet = `${source}\n\`\`\`${fence}\n${body}\n\`\`\`\n`;
+  const input = els.input;
+  const prefix = input.value.trim() ? input.value.replace(/\s+$/, "") + "\n\n" : "";
+  input.value = prefix + snippet;
+  autoGrow();
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+function showCodeBlockMenu(x, y, code, rel, lang) {
+  closeCtxMenu();
+  const menu = els.ctxMenu;
+  addCtxItem(menu, "Send code to chat", () => sendCodeToChat(code, rel, lang));
+  addCtxItem(menu, "Copy code", () => copyText(code));
+  placeCtxMenu(x, y);
+}
+
 function showCtxMenu(x, y, entry) {
   closeCtxMenu();
   const menu = els.ctxMenu;
-  const addItem = (label, fn) => {
-    const item = document.createElement("button");
-    item.type = "button";
-    item.setAttribute("role", "menuitem");
-    item.textContent = label;
-    item.onclick = () => { closeCtxMenu(); fn(); };
-    menu.appendChild(item);
-  };
+  const addItem = (label, fn) => addCtxItem(menu, label, fn);
   if (!entry.dir) addItem("Open preview", () => openPreview(entry.path));
   if (entry.dir) {
     addItem("New file here", () => newWorkspaceEntry(false, entry.path.replace(/\/$/, "")));
@@ -1420,13 +1453,7 @@ function showCtxMenu(x, y, entry) {
   sep.className = "ctx-sep";
   menu.appendChild(sep);
   addItem("Copy path", () => copyText(entry.path.replace(/\/$/, "")));
-  menu.classList.remove("hidden");
-  menu.style.left = x + "px";
-  menu.style.top = y + "px";
-  const rect = menu.getBoundingClientRect();
-  if (rect.right > innerWidth - 8) menu.style.left = Math.max(8, innerWidth - rect.width - 8) + "px";
-  if (rect.bottom > innerHeight - 8) menu.style.top = Math.max(8, innerHeight - rect.height - 8) + "px";
-  menu.querySelector("button")?.focus();
+  placeCtxMenu(x, y);
 }
 
 function openExplorerMenu(e, entry) {
@@ -1814,8 +1841,10 @@ function openPreview(rel, reveal) {
   state.openFile = rel;
   state.selectedRel = rel;
   state.editingFile = false;
+  state.editorDirty = false;
   state.previewTruncated = false;
   els.fileEditor.classList.add("hidden");
+  markDirty(false);
   state.openDiff = null;
   state.pendingReveal = reveal
     ? { rel, line: reveal.line, column: reveal.column, length: reveal.length }
@@ -1840,7 +1869,7 @@ function openPreview(rel, reveal) {
   els.statusSize.textContent = "";
   renderTree();
   syncPanelGrips();
-  updateEditButtons();
+  syncEditorVisibility();
   post({ type: "readFile", rel });
 }
 function closePreview() {
@@ -3587,7 +3616,10 @@ function handleHostMessage(msg) {
       if (state.openFile !== msg.rel) break;
       state.previewTruncated = !!msg.truncated;
       renderPreview(msg.text, msg.rel);
-      updateEditButtons();
+      const mdPreview = langOf(msg.rel).id === "markdown" && state.mdView === "preview";
+      state.editingFile = canEditFile() && !mdPreview;
+      if (state.editingFile) els.fileEditor.value = state.previewText;
+      syncEditorVisibility();
       revealSearchHit();
       const file = state.files.find(f => !f.dir && f.rel === msg.rel);
       els.statusSize.textContent = file ? fmtSize(file.size) : "";
@@ -3606,8 +3638,8 @@ function handleHostMessage(msg) {
       if (state.selectedRel && msg.action === "delete"
           && (state.selectedRel === msg.rel || state.selectedRel.startsWith(String(msg.rel) + "/"))) state.selectedRel = "";
       if (state.selectedRel && msg.action === "rename" && state.selectedRel === msg.from) state.selectedRel = msg.to;
-      if (msg.action === "update" && state.openFile === msg.rel && state.editingFile) {
-        exitEditMode();
+      if (msg.action === "update" && state.openFile === msg.rel) {
+        markDirty(false);
         post({ type: "readFile", rel: state.openFile });
       }
       break;
@@ -4428,6 +4460,17 @@ window.addEventListener("message", (e) => {
     els.liveInspect.setAttribute("aria-pressed", "false");
   }
 });
+for (const host of [els.previewMarkdown, els.messages]) {
+  host.addEventListener("contextmenu", (e) => {
+    const pre = e.target instanceof Element ? e.target.closest("pre") : null;
+    if (!pre) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const code = pre.querySelector("code") || pre;
+    const lang = [...code.classList].find(c => c.startsWith("language-"))?.slice(9) || "";
+    showCodeBlockMenu(e.clientX, e.clientY, code.textContent || "", state.openFile || "", lang);
+  });
+}
 els.previewMarkdown.addEventListener("click", (e) => {
   const link = e.target instanceof Element ? e.target.closest("a.md-file-link") : null;
   if (!link) return;
@@ -4545,15 +4588,11 @@ $("cfgSkillFree").addEventListener("keydown", (e) => {
 /* Explorer toolbar, filter and activity bar */
 $("newFileBtn").onclick = () => newWorkspaceEntry(false);
 $("newFolderBtn").onclick = () => newWorkspaceEntry(true);
-$("editFileBtn").onclick = () => enterEditMode();
-$("saveFileBtn").onclick = () => saveEdit();
-$("cancelEditBtn").onclick = () => exitEditMode();
+els.fileEditor.addEventListener("input", () => markDirty(true));
 document.addEventListener("keydown", (e) => {
-  if (!state.editingFile) return;
+  if (!state.openFile || state.previewTruncated || state.liveOn || state.db.workbench) return;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
     e.preventDefault(); e.stopPropagation(); saveEdit();
-  } else if (e.key === "Escape") {
-    e.preventDefault(); e.stopPropagation(); exitEditMode();
   }
 }, true);
 $("refreshTree").onclick = () => {
